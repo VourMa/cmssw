@@ -335,7 +335,8 @@ float runBrokenLineFit(LSTEvent* event, const float bField) {
   if (ana.verbose >= 2)
     std::cout << "Reco Broken Line Fit start" << std::endl;
   my_timer.Start();
-  event->fitTrackCandidatesBrokenLine(bField);
+  // The standalone runs the track fit only, never the seed-state extraction.
+  event->fitTrackCandidatesBrokenLine(bField, true, false);
   event->wait();  // device side event calls are asynchronous: wait to measure time or print
   float blf_elapsed = my_timer.RealTime();
   if (ana.verbose >= 2)

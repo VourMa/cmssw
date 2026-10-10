@@ -5,6 +5,7 @@
 #include "DataFormats/Common/interface/Wrapper.h"
 #include "RecoTracker/LSTCore/interface/alpaka/LSTInputDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesBLFFitDeviceCollection.h"
+#include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesBLFSeedStateDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesDeviceCollection.h"
 
 #endif

@@ -20,6 +20,7 @@ void LST::run(Queue& queue,
               bool tc_pls_triplets,
               bool reduce_mem_by_full_precompute,
               bool produce_blf_fit,
+              bool produce_blf_seed_state,
               const float bField) {
   auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData, reduce_mem_by_full_precompute);
 
@@ -140,9 +141,9 @@ void LST::run(Queue& queue,
     lstWarning(std::format("[MEM] Total: {:.1f} MB", event.getMemoryAllocatedMB()));
   }
 
-  if (produce_blf_fit) {
-    event.fitTrackCandidatesBrokenLine(bField);
-    if (verbose) {
+  if (produce_blf_fit || produce_blf_seed_state) {
+    event.fitTrackCandidatesBrokenLine(bField, produce_blf_fit, produce_blf_seed_state);
+    if (verbose && produce_blf_fit) {
       alpaka::wait(queue);  // event calls are asynchronous: wait before printing
       // Kernel_InitBLFFit initialises every fit-result column, with pt = -1, for every candidate;
       // a TC's surviving OT hit count is rounded down to one of the instantiated N
@@ -161,5 +162,8 @@ void LST::run(Queue& queue,
   trackCandidatesBaseDC_ = event.releaseTrackCandidatesBaseDeviceCollection();
   if (produce_blf_fit) {
     trackCandidatesBLFFitDC_ = event.releaseTrackCandidatesBLFFitDeviceCollection();
+  }
+  if (produce_blf_seed_state) {
+    trackCandidatesBLFSeedStateDC_ = event.releaseTrackCandidatesBLFSeedStateDeviceCollection();
   }
 }

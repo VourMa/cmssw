@@ -233,24 +233,53 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   //              count, and with LST_BLF_PIXEL_HITS on a hit collected twice -- and none of those
   //              is counted here.
   //              0 is also a legal value for a fitted candidate, so it is not a flag
+  // and, for the seed-state product, every column before the fit kernels run:
+  //   nFit = 0 and kappa = NaN: the unfit flag. The NaN makes a consumer that only tests std::isfinite
+  //              reject the row as well.
+  //   every other column = 0.
+  // Only the products that exist are touched: an absent one is a default-constructed view.
   struct Kernel_InitBLFFit {
-    ALPAKA_FN_ACC void operator()(Acc1D const& acc, TrackCandidatesBLFFit fitResults, unsigned int nTC) const {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  TrackCandidatesBLFFit fitResults,
+                                  TrackCandidatesBLFSeedState seedStates,
+                                  const bool produceFit,
+                                  const bool produceSeedState,
+                                  unsigned int nTC) const {
       for (unsigned int tcIdx : cms::alpakatools::uniform_elements(acc, nTC)) {
-        fitResults.pt()[tcIdx] = -1.f;
-        fitResults.eta()[tcIdx] = 0.f;
-        fitResults.phi()[tcIdx] = 0.f;
-        fitResults.tip()[tcIdx] = 0.f;
-        fitResults.zip()[tcIdx] = 0.f;
-        fitResults.charge()[tcIdx] = 0;
-        fitResults.chi2()[tcIdx] = -1.f;
-        fitResults.nFit()[tcIdx] = 0;
-        fitResults.nDegen()[tcIdx] = 0;
-        auto& cCircle = fitResults.covCircle()[tcIdx];
-        for (unsigned int i = 0; i < cCircle.size(); ++i)
-          cCircle[i] = 0.f;
-        auto& cLine = fitResults.covLine()[tcIdx];
-        for (unsigned int i = 0; i < cLine.size(); ++i)
-          cLine[i] = 0.f;
+        if (produceFit) {
+          fitResults.pt()[tcIdx] = -1.f;
+          fitResults.eta()[tcIdx] = 0.f;
+          fitResults.phi()[tcIdx] = 0.f;
+          fitResults.tip()[tcIdx] = 0.f;
+          fitResults.zip()[tcIdx] = 0.f;
+          fitResults.charge()[tcIdx] = 0;
+          fitResults.chi2()[tcIdx] = -1.f;
+          fitResults.nFit()[tcIdx] = 0;
+          fitResults.nDegen()[tcIdx] = 0;
+          auto& cCircle = fitResults.covCircle()[tcIdx];
+          for (unsigned int i = 0; i < cCircle.size(); ++i)
+            cCircle[i] = 0.f;
+          auto& cLine = fitResults.covLine()[tcIdx];
+          for (unsigned int i = 0; i < cLine.size(); ++i)
+            cLine[i] = 0.f;
+        }
+        if (produceSeedState) {
+          seedStates.x()[tcIdx] = 0.f;
+          seedStates.y()[tcIdx] = 0.f;
+          seedStates.z()[tcIdx] = 0.f;
+          seedStates.phi()[tcIdx] = 0.f;
+          seedStates.cotTheta()[tcIdx] = 0.f;
+          seedStates.kappa()[tcIdx] = std::numeric_limits<float>::quiet_NaN();
+          seedStates.charge()[tcIdx] = 0;
+          seedStates.refFallback()[tcIdx] = 0;
+          seedStates.nFit()[tcIdx] = 0;
+          auto& cCircle = seedStates.covCircle()[tcIdx];
+          for (unsigned int i = 0; i < cCircle.size(); ++i)
+            cCircle[i] = 0.f;
+          auto& cLine = seedStates.covLine()[tcIdx];
+          for (unsigned int i = 0; i < cLine.size(); ++i)
+            cLine[i] = 0.f;
+        }
       }
     }
   };
@@ -260,6 +289,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   // with it off it is the OT hits alone.
   // TCs that round down to a different hit count are skipped (handled by another N
   // instantiation), and TCs left with fewer than kBLFitMinHits hits are not fitted at all.
+  // produceFit fills fitResults with the state at the closest approach (the upstream lineFit and
+  // circleFit); produceSeedState fills seedStates with the state at the outermost fitted node
+  // (lineFitOuter and circleFitOuter). Hit selection, fastFit and prepareBrokenLineData are shared.
+  // A product whose flag is off is a default-constructed view and is never touched.
   template <int N>
   struct Kernel_LSTBLFit {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
@@ -269,7 +302,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                                   SeedHitsConst seedHits,
 #endif
-                                  TrackCandidatesBLFFit fitResults) const {
+                                  TrackCandidatesBLFFit fitResults,
+                                  TrackCandidatesBLFSeedState seedStates,
+                                  const bool produceFit,
+                                  const bool produceSeedState) const {
       const double bFieldD = static_cast<double>(bField);
       const unsigned int nTC = candsBase.nTrackCandidates();
 #if LST_BLF_PIXEL_HITS
@@ -479,6 +515,44 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
         brokenline::PreparedBrokenLineData<N> data;
         brokenline::prepareBrokenLineData(acc, hits, fast_fit, bFieldD, data);
 
+        // The outer extraction must come before the upstream circleFit, which modifies data.
+        if (produceSeedState) {
+          brokenline::OuterLineState outerLine;
+          brokenline::OuterCircleState outerCircle;
+          brokenline::lineFitOuter(acc, hits, hits_ge, fast_fit, bFieldD, data, outerLine);
+          brokenline::circleFitOuter(acc, hits, hits_ge, fast_fit, bFieldD, data, outerCircle);
+          // The circle and the line choose their reference node by the same rule on the same hits
+          ALPAKA_ASSERT_ACC(outerLine.mRef == outerCircle.mRef);
+
+          seedStates.x()[tcIdx] = static_cast<float>(outerCircle.point(0));
+          seedStates.y()[tcIdx] = static_cast<float>(outerCircle.point(1));
+          seedStates.z()[tcIdx] = static_cast<float>(outerLine.par(1));
+          seedStates.phi()[tcIdx] = static_cast<float>(outerCircle.par(0));
+          seedStates.cotTheta()[tcIdx] = static_cast<float>(outerLine.par(0));
+          seedStates.kappa()[tcIdx] = static_cast<float>(outerCircle.par(2));
+          seedStates.charge()[tcIdx] = static_cast<int8_t>(outerCircle.qCharge);
+          seedStates.refFallback()[tcIdx] = static_cast<uint8_t>(outerCircle.refFallback);
+          seedStates.nFit()[tcIdx] = static_cast<uint8_t>(N);
+
+          // Circle covariance upper triangle: (phi-phi, phi-xT, xT-xT, phi-k, xT-k, k-k)
+          auto& sCircle = seedStates.covCircle()[tcIdx];
+          sCircle[0] = static_cast<float>(outerCircle.cov(0, 0));
+          sCircle[1] = static_cast<float>(outerCircle.cov(0, 1));
+          sCircle[2] = static_cast<float>(outerCircle.cov(1, 1));
+          sCircle[3] = static_cast<float>(outerCircle.cov(0, 2));
+          sCircle[4] = static_cast<float>(outerCircle.cov(1, 2));
+          sCircle[5] = static_cast<float>(outerCircle.cov(2, 2));
+
+          // Line covariance upper triangle: (cot-cot, cot-z, z-z)
+          auto& sLine = seedStates.covLine()[tcIdx];
+          sLine[0] = static_cast<float>(outerLine.cov(0, 0));
+          sLine[1] = static_cast<float>(outerLine.cov(0, 1));
+          sLine[2] = static_cast<float>(outerLine.cov(1, 1));
+        }
+
+        if (!produceFit)
+          continue;
+
         brokenline::karimaki_circle_fit circle;
         ::riemannFit::LineFit line;
         brokenline::lineFit(acc, hits_ge, fast_fit, bFieldD, data, line);
@@ -520,6 +594,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   SeedHitsConst seedHits,
 #endif
                                   TrackCandidatesBLFFit fitResults,
+                                  TrackCandidatesBLFSeedState seedStates,
+                                  bool produceFit,
+                                  bool produceSeedState,
                                   unsigned int nTrackCandidates);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst

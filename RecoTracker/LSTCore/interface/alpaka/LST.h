@@ -6,6 +6,7 @@
 #include "RecoTracker/LSTCore/interface/alpaka/LSTInputDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesBLFFitDeviceCollection.h"
+#include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesBLFSeedStateDeviceCollection.h"
 
 #include <cstdlib>
 #include <numeric>
@@ -28,6 +29,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              bool tc_pls_triplets,
              bool reduce_mem_by_full_precompute,
              bool produce_blf_fit,
+             bool produce_blf_seed_state,
              const float bField);
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> getTrackCandidates() {
       return std::move(trackCandidatesBaseDC_);
@@ -35,11 +37,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     std::unique_ptr<TrackCandidatesBLFFitDeviceCollection> getTrackCandidatesBLFFit() {
       return std::move(trackCandidatesBLFFitDC_);
     }
+    std::unique_ptr<TrackCandidatesBLFSeedStateDeviceCollection> getTrackCandidatesBLFSeedState() {
+      return std::move(trackCandidatesBLFSeedStateDC_);
+    }
 
   private:
     // Output collections
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> trackCandidatesBaseDC_;
     std::unique_ptr<TrackCandidatesBLFFitDeviceCollection> trackCandidatesBLFFitDC_;
+    std::unique_ptr<TrackCandidatesBLFSeedStateDeviceCollection> trackCandidatesBLFSeedStateDC_;
   };
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst

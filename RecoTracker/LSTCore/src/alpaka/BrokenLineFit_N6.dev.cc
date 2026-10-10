@@ -10,11 +10,33 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                          SeedHitsConst seedHits,
 #endif
-                         TrackCandidatesBLFFit fitResults) {
+                         TrackCandidatesBLFFit fitResults,
+                         TrackCandidatesBLFSeedState seedStates,
+                         bool produceFit,
+                         bool produceSeedState) {
 #if LST_BLF_PIXEL_HITS
-    alpaka::exec<Acc1D>(queue, workDiv, Kernel_LSTBLFit<6>{}, bField, candsBase, hitsBase, seedHits, fitResults);
+    alpaka::exec<Acc1D>(queue,
+                        workDiv,
+                        Kernel_LSTBLFit<6>{},
+                        bField,
+                        candsBase,
+                        hitsBase,
+                        seedHits,
+                        fitResults,
+                        seedStates,
+                        produceFit,
+                        produceSeedState);
 #else
-    alpaka::exec<Acc1D>(queue, workDiv, Kernel_LSTBLFit<6>{}, bField, candsBase, hitsBase, fitResults);
+    alpaka::exec<Acc1D>(queue,
+                        workDiv,
+                        Kernel_LSTBLFit<6>{},
+                        bField,
+                        candsBase,
+                        hitsBase,
+                        fitResults,
+                        seedStates,
+                        produceFit,
+                        produceSeedState);
 #endif
   }
 

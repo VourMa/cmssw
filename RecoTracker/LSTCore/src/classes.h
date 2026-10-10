@@ -5,5 +5,6 @@
 #include "RecoTracker/LSTCore/interface/LSTInputHostCollection.h"
 #include "RecoTracker/LSTCore/interface/TrackCandidatesHostCollection.h"
 #include "RecoTracker/LSTCore/interface/TrackCandidatesBLFFitHostCollection.h"
+#include "RecoTracker/LSTCore/interface/TrackCandidatesBLFSeedStateHostCollection.h"
 
 #endif

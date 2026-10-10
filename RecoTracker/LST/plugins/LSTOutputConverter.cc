@@ -10,16 +10,19 @@
 #include "DataFormats/TrackReco/interface/TrackFwd.h"
 #include "DataFormats/TrajectorySeed/interface/TrajectorySeedCollection.h"
 #include "RecoTracker/LSTCore/interface/TrackCandidatesBLFFitHostCollection.h"
+#include "RecoTracker/LSTCore/interface/TrackCandidatesBLFSeedStateHostCollection.h"
 #include "FWCore/Framework/interface/stream/EDProducer.h"
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/MakerMacros.h"
 #include "FWCore/MessageLogger/interface/MessageLogger.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
+#include "FWCore/Utilities/interface/EDMException.h"
 #include "FWCore/Utilities/interface/Exception.h"
 #include "Geometry/CommonTopologies/interface/GeomDet.h"
 #include "Geometry/TrackerGeometryBuilder/interface/TrackerGeometry.h"
 #include "MagneticField/Engine/interface/MagneticField.h"
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
+#include "RecoTracker/LST/interface/BLFSeedStateConversion.h"
 #include "RecoTracker/LSTCore/interface/LSTInputHostCollection.h"
 #include "RecoTracker/LSTCore/interface/TrackCandidatesHostCollection.h"
 #include "RecoTracker/TkSeedingLayers/interface/SeedingHitSet.h"
@@ -28,11 +31,29 @@
 #include "RecoTracker/TkSeedGenerator/interface/SeedCreatorFactory.h"
 
 #include "RecoTracker/TkTrackingRegions/interface/GlobalTrackingRegion.h"
+#include "TrackingTools/GeomPropagators/interface/AnalyticalPropagator.h"
 #include "TrackingTools/GeomPropagators/interface/Propagator.h"
 #include "TrackingTools/Records/interface/TrackingComponentsRecord.h"
+#include "TrackingTools/TrajectoryState/interface/FreeTrajectoryState.h"
 #include "TrackingTools/TrajectoryState/interface/TrajectoryStateTransform.h"
 
 #include <ranges>
+
+namespace {
+  // Per-event counters of the seedsFromBLF path
+  struct BLFSeedCounters {
+    unsigned int seedsT5T4 = 0;             // BLF seeds made for T5/T4
+    unsigned int seedsPT3PT5 = 0;           // BLF seeds made for pT3/pT5
+    unsigned int rejectUnfit = 0;           // nFit == 0
+    unsigned int rejectNonFinite = 0;       // a non-finite input or curvilinear element
+    unsigned int rejectChargeMismatch = 0;  // sign(kappa) != charge
+    unsigned int rejectNonPositiveVar = 0;  // a curvilinear diagonal variance <= 0
+    unsigned int rejectPropagation = 0;     // failed or invalid step onto the last seed hit's det
+    unsigned int fallbacksPT3PT5 = 0;       // pT3/pT5 that kept their pixel seed
+    unsigned int dropsT5T4 = 0;             // T5/T4 dropped
+    unsigned int refFallbackRows = 0;       // fitted rows with refFallback set
+  };
+}  // namespace
 
 class LSTOutputConverter : public edm::stream::EDProducer<> {
 public:
@@ -76,6 +97,8 @@ private:
   const edm::EDPutTokenT<reco::TrackCollection> blfTrackPutToken_;
   const edm::EDPutTokenT<reco::TrackExtraCollection> blfTrackExtraPutToken_;
   const edm::EDPutTokenT<TrackingRecHitCollection> blfRecHitPutToken_;
+  const bool seedsFromBLF_;
+  const edm::EDGetTokenT<lst::TrackCandidatesBLFSeedStateHostCollection> lstBLFSeedStateToken_;
 };
 
 LSTOutputConverter::LSTOutputConverter(edm::ParameterSet const& iConfig)
@@ -128,7 +151,11 @@ LSTOutputConverter::LSTOutputConverter(edm::ParameterSet const& iConfig)
       blfTrackExtraPutToken_(produceBLFTracks_ ? produces<reco::TrackExtraCollection>()
                                                : edm::EDPutTokenT<reco::TrackExtraCollection>{}),
       blfRecHitPutToken_(produceBLFTracks_ ? produces<TrackingRecHitCollection>()
-                                           : edm::EDPutTokenT<TrackingRecHitCollection>{}) {}
+                                           : edm::EDPutTokenT<TrackingRecHitCollection>{}),
+      seedsFromBLF_(iConfig.getParameter<bool>("seedsFromBLF")),
+      lstBLFSeedStateToken_(seedsFromBLF_ ? consumes<lst::TrackCandidatesBLFSeedStateHostCollection>(
+                                                iConfig.getParameter<edm::InputTag>("lstBLFSeedStateOutput"))
+                                          : edm::EDGetTokenT<lst::TrackCandidatesBLFSeedStateHostCollection>{}) {}
 
 void LSTOutputConverter::fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
   edm::ParameterSetDescription desc;
@@ -158,6 +185,17 @@ void LSTOutputConverter::fillDescriptions(edm::ConfigurationDescriptions& descri
 
   desc.add<bool>("produceBLFTracks", false);
   desc.add<edm::InputTag>("lstBLFFitOutput", edm::InputTag{"lstProducer"});
+  desc.add<bool>("seedsFromBLF", false)
+      ->setComment(
+          "If true, the seeds of T5/T4, and of pT3/pT5 when includeNonpLSTSs is true, are built from the Broken Line "
+          "Fit state at the outermost fitted hit (lstBLFSeedStateOutput), stepped onto the det of the last seed hit "
+          "with an analytic helix propagator without material, instead of by SeedCreatorPSet. A row that is unfit, "
+          "non-finite, charge-inconsistent or fails the step drops a T5/T4 and leaves a pT3/pT5 with its pixel "
+          "seed. Pure pLS seeds always use SeedCreatorPSet. If false (default), every seed uses SeedCreatorPSet.");
+  desc.add<edm::InputTag>("lstBLFSeedStateOutput", edm::InputTag{"lstProducer"})
+      ->setComment(
+          "Producer of TrackCandidatesBLFSeedStateHostCollection (LSTProducer with produceBLFSeedState = true). "
+          "Read only if seedsFromBLF is true.");
 
   descriptions.addWithDefaultLabel(desc);
 }
@@ -208,6 +246,23 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
     outputBLFRecHits.reserve(nTrackCandidates * 7);
     trackExtrasRefProd = iEvent.getRefBeforePut(blfTrackExtraPutToken_);
     recHitsRefProd = iEvent.getRefBeforePut(blfRecHitPutToken_);
+  }
+
+  // BLF seed-state input (seedsFromBLF): one row per track candidate, stepped on the host onto the det of the last
+  // seed hit with an analytic helix propagator without material.
+  // The propagator is built per event from the event's field and holds no other state.
+  std::optional<lst::TrackCandidatesBLFSeedStateConst> seedStateViewOpt;
+  std::optional<AnalyticalPropagator> blfSeedPropagator;
+  float blfSeedBField = 0.f;
+  BLFSeedCounters blfSeedCounters;
+  if (seedsFromBLF_) {
+    seedStateViewOpt.emplace(iEvent.get(lstBLFSeedStateToken_).const_view());
+    if (seedStateViewOpt->metadata().size() < static_cast<int>(nTrackCandidates))
+      throw edm::Exception(edm::errors::LogicError)
+          << "LSTOutputConverter: the BLF seed-state collection has " << seedStateViewOpt->metadata().size()
+          << " rows for " << nTrackCandidates << " track candidates";
+    blfSeedPropagator.emplace(&mf, anyDirection);
+    blfSeedBField = static_cast<float>(1. / mf.inverseBzAtOriginInGeV());
   }
 
   TrajectorySeedCollection seeds;
@@ -389,10 +444,84 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
           hitsForSeed.emplace_back(dynamic_cast<Hit>(&hit));
           n++;
         }
-        GlobalTrackingRegion region;
-        seedCreator_->init(region, iSetup, nullptr);
-        seeds.clear();
-        seedCreator_->makeSeed(seeds, hitsForSeed);
+        if (seedsFromBLF_) {
+          // The seed is the BLF state stepped onto the det of hitsForSeed.back(), with plain clones of hitsForSeed
+          // and no refit. On any failure seeds stays empty, which drops a T5/T4 and leaves a pT3/pT5 with its
+          // pixel seed below, exactly as a makeSeed failure does.
+          seeds.clear();
+          auto const& seedStateView = *seedStateViewOpt;
+          const lst::BLFSeedStateRow row{seedStateView.x()[i],
+                                         seedStateView.y()[i],
+                                         seedStateView.z()[i],
+                                         seedStateView.phi()[i],
+                                         seedStateView.cotTheta()[i],
+                                         seedStateView.kappa()[i],
+                                         seedStateView.covCircle()[i],
+                                         seedStateView.covLine()[i],
+                                         static_cast<int>(seedStateView.charge()[i]),
+                                         static_cast<unsigned int>(seedStateView.nFit()[i])};
+          if (row.nFit > 0 && seedStateView.refFallback()[i] != 0)
+            ++blfSeedCounters.refFallbackRows;
+          GlobalTrajectoryParameters blfParameters;
+          CurvilinearTrajectoryError blfError;
+          const auto status = lst::blfSeedStateToCurvilinear(row, blfSeedBField, &mf, blfParameters, blfError);
+          switch (status) {
+            case lst::BLFSeedStateStatus::kOk:
+              break;
+            case lst::BLFSeedStateStatus::kUnfit:
+              ++blfSeedCounters.rejectUnfit;
+              break;
+            case lst::BLFSeedStateStatus::kNonFinite:
+              ++blfSeedCounters.rejectNonFinite;
+              break;
+            case lst::BLFSeedStateStatus::kChargeMismatch:
+              ++blfSeedCounters.rejectChargeMismatch;
+              break;
+            case lst::BLFSeedStateStatus::kNonPositiveVariance:
+              ++blfSeedCounters.rejectNonPositiveVar;
+              break;
+          }
+          if (status == lst::BLFSeedStateStatus::kOk) {
+            if (hitsForSeed.empty()) {
+              ++blfSeedCounters.rejectPropagation;
+            } else {
+              const FreeTrajectoryState fts(blfParameters, blfError);
+              Hit const lastHit = hitsForSeed.back();
+              const Propagator& blfProp = *blfSeedPropagator;
+              const auto blfStep = blfProp.propagateWithPath(fts, lastHit->det()->surface());
+              if (blfStep.first.isValid()) {
+                edm::OwnVector<TrackingRecHit> blfSeedHits;
+                blfSeedHits.reserve(hitsForSeed.size());
+                for (auto const& hit : hitsForSeed)
+                  blfSeedHits.push_back(hit->clone());
+                seeds.emplace_back(
+                    trajectoryStateTransform::persistentState(blfStep.first, lastHit->geographicalId().rawId()),
+                    std::move(blfSeedHits),
+                    alongMomentum);
+                if (isT5orT4)
+                  ++blfSeedCounters.seedsT5T4;
+                else
+                  ++blfSeedCounters.seedsPT3PT5;
+                LogDebug("LSTOutputConverter") << "BLF seed for cand " << i << " " << iType << ": step path "
+                                               << blfStep.second << " cm to det " << lastHit->geographicalId().rawId()
+                                               << ", refFallback " << static_cast<int>(seedStateView.refFallback()[i]);
+              } else {
+                ++blfSeedCounters.rejectPropagation;
+              }
+            }
+          }
+          if (seeds.empty()) {
+            if (isT5orT4)
+              ++blfSeedCounters.dropsT5T4;
+            else
+              ++blfSeedCounters.fallbacksPT3PT5;
+          }
+        } else {
+          GlobalTrackingRegion region;
+          seedCreator_->init(region, iSetup, nullptr);
+          seeds.clear();
+          seedCreator_->makeSeed(seeds, hitsForSeed);
+        }
         if (seeds.empty()) {
           edm::LogInfo("LSTOutputConverter") << "failed to convert a LST object to a seed" << i << " " << iType << " "
                                              << lstOutput_view.pixelSeedIndex()[i];
@@ -478,6 +607,16 @@ void LSTOutputConverter::produce(edm::Event& iEvent, const edm::EventSetup& iSet
 
   LogDebug("LSTOutputConverter") << "done with conversion: Track candidate output size = " << outputpTC.size()
                                  << " (p* objects) + " << outputT4T5TC.size() << " (T5 objects)";
+  if (seedsFromBLF_) {
+    LogDebug("LSTOutputConverter") << "BLF seeds: T5/T4 " << blfSeedCounters.seedsT5T4 << ", pT3/pT5 "
+                                   << blfSeedCounters.seedsPT3PT5 << "; rejects: unfit " << blfSeedCounters.rejectUnfit
+                                   << ", non-finite " << blfSeedCounters.rejectNonFinite << ", charge mismatch "
+                                   << blfSeedCounters.rejectChargeMismatch << ", curvilinear variance <= 0 "
+                                   << blfSeedCounters.rejectNonPositiveVar << ", propagation "
+                                   << blfSeedCounters.rejectPropagation << "; pT3/pT5 pixel-seed fallbacks "
+                                   << blfSeedCounters.fallbacksPT3PT5 << ", T5/T4 drops " << blfSeedCounters.dropsT5T4
+                                   << "; refFallback rows " << blfSeedCounters.refFallbackRows;
+  }
 
   iEvent.emplace(trajectorySeedPutToken_, std::move(outputTS));
   if (produceSeeds_)

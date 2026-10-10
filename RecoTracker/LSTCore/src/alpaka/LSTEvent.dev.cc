@@ -74,6 +74,7 @@ void LSTEvent::resetEventSync() {
   trackCandidatesBaseDC_.reset();
   trackCandidatesExtendedDC_.reset();
   trackCandidatesBLFFitDC_.reset();
+  trackCandidatesBLFSeedStateDC_.reset();
   pixelTripletsDC_.reset();
   pixelQuintupletsDC_.reset();
   quadrupletsDC_.reset();
@@ -1928,9 +1929,9 @@ std::unique_ptr<TrackCandidatesBaseDeviceCollection> LSTEvent::releaseTrackCandi
   return std::make_unique<TrackCandidatesBaseDeviceCollection>(std::move(trackCandidatesBaseDC_.value()));
 }
 
-void LSTEvent::fitTrackCandidatesBrokenLine(const float bField) {
+void LSTEvent::fitTrackCandidatesBrokenLine(const float bField, const bool produceFit, const bool produceSeedState) {
   const unsigned int nAlloc = trackCandidatesBaseDC_->size();
-  if (!trackCandidatesBLFFitDC_) {
+  if (produceFit && !trackCandidatesBLFFitDC_) {
     trackCandidatesBLFFitDC_.emplace(queue_, nAlloc);
     if (objectsStatistics_) {
       double mb = alpaka::getExtentProduct(trackCandidatesBLFFitDC_->buffer()) / 1e6;
@@ -1938,6 +1939,15 @@ void LSTEvent::fitTrackCandidatesBrokenLine(const float bField) {
       lstWarning(std::format("[MEM] TrackCandidatesBLFFit: {} allocated ({:.1f} MB)", nAlloc, mb));
     }
   }
+  if (produceSeedState && !trackCandidatesBLFSeedStateDC_) {
+    trackCandidatesBLFSeedStateDC_.emplace(queue_, nAlloc);
+    if (objectsStatistics_) {
+      double mb = alpaka::getExtentProduct(trackCandidatesBLFSeedStateDC_->buffer()) / 1e6;
+      memoryAllocatedMB_ += mb;
+      lstWarning(std::format("[MEM] TrackCandidatesBLFSeedState: {} allocated ({:.1f} MB)", nAlloc, mb));
+    }
+  }
+  // A product that is not requested is passed as a default-constructed view, which the kernels never touch.
   launchLSTBrokenLineKernels(queue_,
                              bField,
                              trackCandidatesBaseDC_->const_view(),
@@ -1945,7 +1955,10 @@ void LSTEvent::fitTrackCandidatesBrokenLine(const float bField) {
 #if LST_BLF_PIXEL_HITS
                              lstInputDC_->const_view().seedHits(),
 #endif
-                             trackCandidatesBLFFitDC_->view(),
+                             produceFit ? trackCandidatesBLFFitDC_->view() : TrackCandidatesBLFFit{},
+                             produceSeedState ? trackCandidatesBLFSeedStateDC_->view() : TrackCandidatesBLFSeedState{},
+                             produceFit,
+                             produceSeedState,
                              nAlloc);
 }
 
@@ -1968,6 +1981,12 @@ template TrackCandidatesBLFFitConst LSTEvent::getTrackCandidatesBLFFit<>(bool);
 
 std::unique_ptr<TrackCandidatesBLFFitDeviceCollection> LSTEvent::releaseTrackCandidatesBLFFitDeviceCollection() {
   return std::make_unique<TrackCandidatesBLFFitDeviceCollection>(std::move(trackCandidatesBLFFitDC_.value()));
+}
+
+std::unique_ptr<TrackCandidatesBLFSeedStateDeviceCollection>
+LSTEvent::releaseTrackCandidatesBLFSeedStateDeviceCollection() {
+  return std::make_unique<TrackCandidatesBLFSeedStateDeviceCollection>(
+      std::move(trackCandidatesBLFSeedStateDC_.value()));
 }
 
 template <typename TSoA, typename TDev>

@@ -19,4 +19,10 @@
   <class name="lst::TrackCandidatesBLFFitHostCollection::Layout"/>
   <class name="lst::TrackCandidatesBLFFitSoALayout<128,false>"/>
   <class name="edm::Wrapper<lst::TrackCandidatesBLFFitHostCollection>" splitLevel="0" persistent="false"/>
+
+  <class name="lst::TrackCandidatesBLFSeedStateHostCollection"/>
+  <!-- lst::TrackCandidatesBLFSeedStateHostCollection::Layout must be listed before the aliased-to type -->
+  <class name="lst::TrackCandidatesBLFSeedStateHostCollection::Layout"/>
+  <class name="lst::TrackCandidatesBLFSeedStateSoALayout<128,false>"/>
+  <class name="edm::Wrapper<lst::TrackCandidatesBLFSeedStateHostCollection>" splitLevel="0" persistent="false"/>
 </lcgdict>

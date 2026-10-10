@@ -31,6 +31,7 @@
 #include "RecoTracker/LSTCore/interface/alpaka/PixelSegmentsDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesBLFFitDeviceCollection.h"
+#include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesBLFSeedStateDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TripletsDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/ModulesDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/ObjectRangesDeviceCollection.h"
@@ -74,6 +75,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     std::optional<TrackCandidatesBaseDeviceCollection> trackCandidatesBaseDC_;
     std::optional<TrackCandidatesExtendedDeviceCollection> trackCandidatesExtendedDC_;
     std::optional<TrackCandidatesBLFFitDeviceCollection> trackCandidatesBLFFitDC_;
+    std::optional<TrackCandidatesBLFSeedStateDeviceCollection> trackCandidatesBLFSeedStateDC_;
     std::optional<PixelTripletsDeviceCollection> pixelTripletsDC_;
     std::optional<PixelQuintupletsDeviceCollection> pixelQuintupletsDC_;
 
@@ -148,7 +150,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void pixelLineSegmentCleaning(bool no_pls_dupclean);
     void createPixelQuintuplets();
     void createQuadruplets();
-    void fitTrackCandidatesBrokenLine(const float bField);
+    void fitTrackCandidatesBrokenLine(const float bField, const bool produceFit, const bool produceSeedState);
 
     // functions that map the objects to the appropriate modules
     void addMiniDoubletsToEventExplicit();
@@ -225,6 +227,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     template <typename TDev = Device>
     TrackCandidatesBLFFitConst getTrackCandidatesBLFFit(bool sync = true);
     std::unique_ptr<TrackCandidatesBLFFitDeviceCollection> releaseTrackCandidatesBLFFitDeviceCollection();
+    std::unique_ptr<TrackCandidatesBLFSeedStateDeviceCollection> releaseTrackCandidatesBLFSeedStateDeviceCollection();
     template <typename TSoA, typename TDev = Device>
     typename TSoA::ConstView getModules(bool sync = true);
   };

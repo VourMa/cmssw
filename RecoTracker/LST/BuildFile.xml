@@ -3,6 +3,7 @@
 <use name="DataFormats/TrackerRecHit2D"/>
 <use name="HeterogeneousCore/AlpakaInterface"/>
 <use name="RecoTracker/LSTCore"/>
+<use name="TrackingTools/TrajectoryParametrization"/>
 <flags ALPAKA_BACKENDS="1"/>
 <export>
   <lib name="1"/>

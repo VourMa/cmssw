@@ -10,7 +10,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                          SeedHitsConst,
 #endif
-                         TrackCandidatesBLFFit);
+                         TrackCandidatesBLFFit,
+                         TrackCandidatesBLFSeedState,
+                         bool,
+                         bool);
   void launchBLFKernelN6(Queue&,
                          cms::alpakatools::WorkDiv<alpaka::Dim<Acc1D>> const&,
                          float,
@@ -19,7 +22,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                          SeedHitsConst,
 #endif
-                         TrackCandidatesBLFFit);
+                         TrackCandidatesBLFFit,
+                         TrackCandidatesBLFSeedState,
+                         bool,
+                         bool);
   void launchBLFKernelN8(Queue&,
                          cms::alpakatools::WorkDiv<alpaka::Dim<Acc1D>> const&,
                          float,
@@ -28,7 +34,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                          SeedHitsConst,
 #endif
-                         TrackCandidatesBLFFit);
+                         TrackCandidatesBLFFit,
+                         TrackCandidatesBLFSeedState,
+                         bool,
+                         bool);
   void launchBLFKernelN10(Queue&,
                           cms::alpakatools::WorkDiv<alpaka::Dim<Acc1D>> const&,
                           float,
@@ -37,7 +46,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                           SeedHitsConst,
 #endif
-                          TrackCandidatesBLFFit);
+                          TrackCandidatesBLFFit,
+                          TrackCandidatesBLFSeedState,
+                          bool,
+                          bool);
   void launchBLFKernelN12(Queue&,
                           cms::alpakatools::WorkDiv<alpaka::Dim<Acc1D>> const&,
                           float,
@@ -46,7 +58,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                           SeedHitsConst,
 #endif
-                          TrackCandidatesBLFFit);
+                          TrackCandidatesBLFFit,
+                          TrackCandidatesBLFSeedState,
+                          bool,
+                          bool);
   void launchBLFKernelN14(Queue&,
                           cms::alpakatools::WorkDiv<alpaka::Dim<Acc1D>> const&,
                           float,
@@ -55,7 +70,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
 #if LST_BLF_PIXEL_HITS
                           SeedHitsConst,
 #endif
-                          TrackCandidatesBLFFit);
+                          TrackCandidatesBLFFit,
+                          TrackCandidatesBLFSeedState,
+                          bool,
+                          bool);
 
   void launchLSTBrokenLineKernels(Queue& queue,
                                   float bField,
@@ -65,6 +83,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
                                   SeedHitsConst seedHits,
 #endif
                                   TrackCandidatesBLFFit fitResults,
+                                  TrackCandidatesBLFSeedState seedStates,
+                                  bool produceFit,
+                                  bool produceSeedState,
                                   unsigned int nTrackCandidates) {
     if (nTrackCandidates == 0)
       return;
@@ -73,22 +94,35 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     auto const workDiv =
         cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nTrackCandidates, kBlockSize), kBlockSize);
 
-    alpaka::exec<Acc1D>(queue, workDiv, Kernel_InitBLFFit{}, fitResults, nTrackCandidates);
+    alpaka::exec<Acc1D>(
+        queue, workDiv, Kernel_InitBLFFit{}, fitResults, seedStates, produceFit, produceSeedState, nTrackCandidates);
 
 #if LST_BLF_PIXEL_HITS
-    launchBLFKernelN5(queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults);
-    launchBLFKernelN6(queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults);
-    launchBLFKernelN8(queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults);
-    launchBLFKernelN10(queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults);
-    launchBLFKernelN12(queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults);
-    launchBLFKernelN14(queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults);
+    launchBLFKernelN5(
+        queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN6(
+        queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN8(
+        queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN10(
+        queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN12(
+        queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN14(
+        queue, workDiv, bField, candsBase, hitsBase, seedHits, fitResults, seedStates, produceFit, produceSeedState);
 #else
-    launchBLFKernelN5(queue, workDiv, bField, candsBase, hitsBase, fitResults);
-    launchBLFKernelN6(queue, workDiv, bField, candsBase, hitsBase, fitResults);
-    launchBLFKernelN8(queue, workDiv, bField, candsBase, hitsBase, fitResults);
-    launchBLFKernelN10(queue, workDiv, bField, candsBase, hitsBase, fitResults);
-    launchBLFKernelN12(queue, workDiv, bField, candsBase, hitsBase, fitResults);
-    launchBLFKernelN14(queue, workDiv, bField, candsBase, hitsBase, fitResults);
+    launchBLFKernelN5(
+        queue, workDiv, bField, candsBase, hitsBase, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN6(
+        queue, workDiv, bField, candsBase, hitsBase, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN8(
+        queue, workDiv, bField, candsBase, hitsBase, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN10(
+        queue, workDiv, bField, candsBase, hitsBase, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN12(
+        queue, workDiv, bField, candsBase, hitsBase, fitResults, seedStates, produceFit, produceSeedState);
+    launchBLFKernelN14(
+        queue, workDiv, bField, candsBase, hitsBase, fitResults, seedStates, produceFit, produceSeedState);
 #endif
   }
 

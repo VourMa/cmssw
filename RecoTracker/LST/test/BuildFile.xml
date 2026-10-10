@@ -1,0 +1,11 @@
+<bin file="testBLFSeedStateConversion.cc" name="testBLFSeedStateConversion">
+  <use name="catch2"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/Math"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/UniformEngine"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+</bin>

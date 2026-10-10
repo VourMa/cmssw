@@ -34,15 +34,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           reduceMemByFullPrecompute_(config.getParameter<bool>("reduceMemByFullPrecompute")),
           produceBLFFit_(config.getParameter<bool>("produceBLFFit")),
+          produceBLFSeedState_(config.getParameter<bool>("produceBLFSeedState")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           lstESToken_{esConsumes(edm::ESInputTag("", ptCutStr_))},
           bFieldToken_(consumes<float>(config.getParameter<edm::InputTag>("bField"))),
-          pixelHitsLoadedToken_(produceBLFFit_ ? consumes<bool>(config.getParameter<edm::InputTag>("pixelHitsLoaded"))
-                                               : edm::EDGetTokenT<bool>{}),
+          pixelHitsLoadedToken_(produceBLFFit_ || produceBLFSeedState_
+                                    ? consumes<bool>(config.getParameter<edm::InputTag>("pixelHitsLoaded"))
+                                    : edm::EDGetTokenT<bool>{}),
           lstOutputToken_{produces()},
           lstBLFFitOutputToken_(produceBLFFit_
                                     ? device::EDPutToken<lst::TrackCandidatesBLFFitDeviceCollection>(produces())
-                                    : device::EDPutToken<lst::TrackCandidatesBLFFitDeviceCollection>()) {}
+                                    : device::EDPutToken<lst::TrackCandidatesBLFFitDeviceCollection>()),
+          lstBLFSeedStateOutputToken_(
+              produceBLFSeedState_ ? device::EDPutToken<lst::TrackCandidatesBLFSeedStateDeviceCollection>(produces())
+                                   : device::EDPutToken<lst::TrackCandidatesBLFSeedStateDeviceCollection>()) {}
 
     void produce(edm::StreamID sid, device::Event& iEvent, const device::EventSetup& iSetup) const override {
       lst::LST lst;
@@ -54,11 +59,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 #if LST_BLF_PIXEL_HITS
       // In a build that carries the pixel seed hits, running the fit without them
       // is a silent downgrade to the outer-tracker-only ==> Warn
-      if (produceBLFFit_ && !iEvent.get(pixelHitsLoadedToken_)) {
+      if ((produceBLFFit_ || produceBLFSeedState_) && !iEvent.get(pixelHitsLoadedToken_)) {
         edm::LogWarning("LSTProducer")
-            << "produceBLFFit is true but the pixel seed hit positions were not loaded into LSTInputSoA "
-               "(produceSeedHitPositions is false on the LSTInputProducer feeding this module). The Broken Line "
-               "Fit will run over the outer tracker hits only.";
+            << "produceBLFFit or produceBLFSeedState is true but the pixel seed hit positions were not loaded into "
+               "LSTInputSoA (produceSeedHitPositions is false on the LSTInputProducer feeding this module). The "
+               "Broken Line Fit will run over the outer tracker hits only.";
       }
 #endif
 
@@ -72,6 +77,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               tcpLSTriplets_,
               reduceMemByFullPrecompute_,
               produceBLFFit_,
+              produceBLFSeedState_,
               bField);
 
       // Output
@@ -80,6 +86,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       if (produceBLFFit_) {
         auto lstBLFFit = lst.getTrackCandidatesBLFFit();
         iEvent.emplace(lstBLFFitOutputToken_, std::move(*lstBLFFit));
+      }
+      if (produceBLFSeedState_) {
+        auto lstBLFSeedState = lst.getTrackCandidatesBLFSeedState();
+        iEvent.emplace(lstBLFSeedStateOutputToken_, std::move(*lstBLFSeedState));
       }
     }
 
@@ -104,6 +114,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "kernels are launched and the product is not produced. Setting this true while the "
               "LSTInputProducer named by 'pixelHitsLoaded' has produceSeedHitPositions false is allowed but "
               "makes the fit use the outer tracker hits only; a warning is issued per event in that case.");
+      desc.add<bool>("produceBLFSeedState", false)
+          ->setComment(
+              "If true, run the Broken Line Fit over the LST track candidates and produce "
+              "TrackCandidatesBLFSeedStateDeviceCollection: the fitted state and its covariance at the outermost "
+              "fitted hit, for seeding. If false (default), that product is not produced. The fit runs if this or "
+              "produceBLFFit is true, and each flag gates only its own product. The pixel seed hit warning of "
+              "produceBLFFit applies here too.");
       desc.add<edm::InputTag>("pixelHitsLoaded", edm::InputTag{"lstInputProducer"});
       descriptions.addWithDefaultLabel(desc);
     }
@@ -117,12 +134,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool tcpLSTriplets_;
     const bool reduceMemByFullPrecompute_;
     const bool produceBLFFit_;
+    const bool produceBLFSeedState_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;
     const edm::EDGetTokenT<float> bFieldToken_;
     const edm::EDGetTokenT<bool> pixelHitsLoadedToken_;
     const device::EDPutToken<lst::TrackCandidatesBaseDeviceCollection> lstOutputToken_;
     const device::EDPutToken<lst::TrackCandidatesBLFFitDeviceCollection> lstBLFFitOutputToken_;
+    const device::EDPutToken<lst::TrackCandidatesBLFSeedStateDeviceCollection> lstBLFSeedStateOutputToken_;
   };
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE

@@ -21,5 +21,7 @@ hltInitialStepTrajectorySeedsLST = cms.EDProducer('LSTOutputConverter',
         magneticField = cms.string(''),
         TTRHBuilder = cms.string('hltESPTTRHBuilderWithTrackAngle'),
         forceKinematicWithRegionDirection = cms.bool(False)
-    )
+    ),
+    seedsFromBLF = cms.bool(False),
+    lstBLFSeedStateOutput = cms.InputTag('hltLST')
 )
