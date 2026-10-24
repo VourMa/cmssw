@@ -169,9 +169,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void createPixelQuintuplets();
     void createQuadruplets();
 #ifndef LST_STANDALONE
-    // The Broken Line Fit seed state of every track candidate, after createTrackCandidates. Not in the standalone
-    // build, which does not use Eigen.
-    void fitTCSeedStates();
+    // The Broken Line Fit seed state of every track candidate, after createTrackCandidates, with the allowed fit sizes
+    // fitSizes (one bit per number of fitted hits, lst::fitSizeBit). Not in the standalone build, which does not use
+    // Eigen.
+    void fitTCSeedStates(uint32_t fitSizes);
 #endif
 
     // functions that map the objects to the appropriate modules

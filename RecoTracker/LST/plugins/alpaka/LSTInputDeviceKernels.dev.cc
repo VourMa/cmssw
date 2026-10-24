@@ -108,7 +108,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
           PixelSegmentCandidate& candidate = candidates[track];
           const uint32_t firstHit = track == 0 ? 0 : trackView[track - 1].hitOffsets();
           const uint32_t nHits = trackView[track].hitOffsets() - firstHit;
-          if (edmIndex[track] < 0 || !isFitted(nHits)) {
+          if (edmIndex[track] < 0 || !isFitted(nHits, settings.fitSizes)) {
             candidate.pixelType = ::lst::PixelType::kInvalid;
             candidate.nHits = 0;
             candidate.nITHits = 0;
@@ -120,15 +120,21 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
           }
           const PixelTrackHits<decltype(trackHits)> hits{
               trackHits, firstHit, pixelHits, caModuleStart, caRecHitStart, otRecHits, modules, settings};
-          const TrackPreparation preparation = prepareTrack(
-              hits, nHits, settings.maxITHitsToDropOTHits, inputs[track], candidate, states[track], itStates[track]);
-          const uint32_t list = fitList(preparation.nFit);
+          const TrackPreparation preparation = prepareTrack(hits,
+                                                            nHits,
+                                                            settings.fitSizes,
+                                                            settings.maxITHitsToDropOTHits,
+                                                            inputs[track],
+                                                            candidate,
+                                                            states[track],
+                                                            itStates[track]);
+          const uint32_t list = fitList(preparation.nFit, settings.fitSizes);
           lists[list * nTracks + alpaka::atomicAdd(acc, &counters->listSize[list], 1u, alpaka::hierarchy::Blocks{})] =
               track;
           if (preparation.itCandidate)
             alpaka::atomicAdd(acc, &counters->nITCandidates, 1u, alpaka::hierarchy::Blocks{});
           if (preparation.itFit) {
-            const uint32_t itList = fitList(::lstInputDevice::kITFitHits);
+            const uint32_t itList = ::lstInputDevice::kITFitList;
             lists[itList * nTracks +
                   alpaka::atomicAdd(acc, &counters->listSize[itList], 1u, alpaka::hierarchy::Blocks{})] = track;
           } else if (preparation.itCandidate) {
@@ -376,6 +382,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
       }
     };
 
+    // the full fits of N hits, if N is an allowed size
+    template <uint32_t N>
+    void fitIfAllowed(Queue& queue,
+                      uint32_t nTracks,
+                      FitInput const* inputs,
+                      float bField,
+                      uint32_t fitSizes,
+                      uint32_t const* lists,
+                      Counters* counters,
+                      FittedState* states) {
+      if (fitSizes & ::lst::fitSizeBit(N))
+        fitTracks<N>(queue, nTracks, inputs, bField, fitList(N, fitSizes), lists, counters, states);
+    }
+
   }  // namespace
 
   void prepareTracks(Queue& queue,
@@ -415,6 +435,32 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                         itStates,
                         lists,
                         counters);
+  }
+
+  void fitAllTracks(Queue& queue,
+                    uint32_t nTracks,
+                    FitInput const* inputs,
+                    float bField,
+                    uint32_t fitSizes,
+                    uint32_t const* lists,
+                    Counters* counters,
+                    FittedState* states,
+                    FittedState* itStates) {
+    fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates);
+    fitIfAllowed<3>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<4>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<5>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<6>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<7>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<8>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<9>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<10>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<11>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<12>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<13>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    fitIfAllowed<14>(queue, nTracks, inputs, bField, fitSizes, lists, counters, states);
+    static_assert(::lstInputDevice::kMinFitSize == 3 && ::lstInputDevice::kMaxFitHits == 14,
+                  "one fitTracks call and one compilation unit per number of fitted hits");
   }
 
   void makePixelSegments(Queue& queue,

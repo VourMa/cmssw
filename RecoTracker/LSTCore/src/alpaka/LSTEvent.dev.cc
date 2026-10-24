@@ -2349,14 +2349,14 @@ std::unique_ptr<TrackCandidatesBaseDeviceCollection> LSTEvent::releaseTrackCandi
 }
 
 #ifndef LST_STANDALONE
-void LSTEvent::fitTCSeedStates() {
+void LSTEvent::fitTCSeedStates(uint32_t fitSizes) {
   // one row per track candidate, in track-candidate order
   const unsigned int nTCs = std::min<unsigned int>(getNumberOfTrackCandidates(), trackCandidatesBaseDC_->size());
   tcSeedStatesDC_.emplace(queue_, nTCs, nTCs);
   // the scratch buffers of the fit, freed in queue order when they go out of scope, after the kernels that use them
   auto inputs = cms::alpakatools::make_device_buffer<tcSeedState::FitInput[]>(queue_, nTCs);
   auto states = cms::alpakatools::make_device_buffer<::lst::FittedState[]>(queue_, nTCs);
-  auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, tcSeedState::kNumFitSizes * nTCs);
+  auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, tcSeedState::numFitLists(fitSizes) * nTCs);
   auto counters = cms::alpakatools::make_device_buffer<tcSeedState::Counters>(queue_);
   if (objectsStatistics_) {
     double mb = alpaka::getExtentProduct(tcSeedStatesDC_->buffer()) / 1e6;
@@ -2374,7 +2374,8 @@ void LSTEvent::fitTCSeedStates() {
                              trackCandidatesBaseDC_->const_view(),
                              nTCs,
                              tcSeedStatesDC_->view(),
-                             {inputs.data(), states.data(), lists.data(), counters.data()});
+                             {inputs.data(), states.data(), lists.data(), counters.data()},
+                             fitSizes);
 }
 
 std::unique_ptr<TCSeedStatesDeviceCollection> LSTEvent::releaseTCSeedStatesDeviceCollection() {

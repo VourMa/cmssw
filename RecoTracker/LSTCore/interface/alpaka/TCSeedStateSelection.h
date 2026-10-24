@@ -268,17 +268,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     }
   }
 
-  // The hits of the fit among the collected hits, ordered inside out (fitSize):
+  // The hits of the fit among the collected hits, ordered inside out, with the allowed fit sizes fitSizes (fitSize):
   // - as many as the fit size: all of them;
-  // - one more: the hit at the smallest transverse separation from the previous hit is dropped, as the hit that adds
-  //   the least to the circle fit; never a pixel hit, and never the outermost hit, on which the state must sit (a seed
-  //   puts its state on its last hit); without such a hit, the stride below;
-  // - more: kMaxFitHits by strideKeepingPixels.
+  // - more, but at most one more than the largest allowed size: the surplus hits dropped one at a time, each time the
+  //   kept hit at the smallest transverse separation from the kept hit before it, as the hit that adds the least to
+  //   the circle fit; never a pixel hit, and never the outermost hit, on which the state must sit (a seed puts its
+  //   state on its last hit); when no kept hit can be dropped, the stride below over all the collected hits;
+  // - more: the largest allowed size by strideKeepingPixels.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void chooseFitHits(InputHits const& input,
                                                     Collected const& collected,
+                                                    uint32_t fitSizes,
                                                     Selection& selection) {
     const uint32_t n = collected.n;
-    const uint32_t nFit = fitSize(n);
+    const uint32_t nFit = fitSize(n, fitSizes);
     selection.nCollected = n;
     selection.nFit = nFit;
     if (nFit == 0)
@@ -288,23 +290,36 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
         selection.hits[i] = collected.hits[i];
       return;
     }
-    if (n == nFit + 1) {
-      int drop = -1;
-      float smallest = std::numeric_limits<float>::max();
-      // i = n - 1 is not a candidate: the outermost hit stays the last node
-      for (uint32_t i = 1; i + 1 < n; ++i) {
-        if (input.isPixel(collected.hits[i]))
-          continue;
-        const float dx = collected.x[i] - collected.x[i - 1], dy = collected.y[i] - collected.y[i - 1];
-        const float separation2 = dx * dx + dy * dy;
-        if (separation2 < smallest) {
-          smallest = separation2;
-          drop = static_cast<int>(i);
+    if (n <= fitSize(kMaxFitHits, fitSizes) + 1) {
+      // the positions in `collected` of the kept hits, inside out
+      uint32_t kept[kMaxCandidateHits];
+      for (uint32_t i = 0; i < n; ++i)
+        kept[i] = i;
+      uint32_t nKept = n;
+      while (nKept > nFit) {
+        int drop = -1;
+        float smallest = std::numeric_limits<float>::max();
+        // j = nKept - 1 is not a candidate: the outermost hit stays the last node
+        for (uint32_t j = 1; j + 1 < nKept; ++j) {
+          const uint32_t i = kept[j], previous = kept[j - 1];
+          if (input.isPixel(collected.hits[i]))
+            continue;
+          const float dx = collected.x[i] - collected.x[previous], dy = collected.y[i] - collected.y[previous];
+          const float separation2 = dx * dx + dy * dy;
+          if (separation2 < smallest) {
+            smallest = separation2;
+            drop = static_cast<int>(j);
+          }
         }
+        if (drop < 0)
+          break;
+        for (uint32_t j = drop; j + 1 < nKept; ++j)
+          kept[j] = kept[j + 1];
+        --nKept;
       }
-      if (drop >= 0) {
+      if (nKept == nFit) {
         for (uint32_t i = 0; i < nFit; ++i)
-          selection.hits[i] = collected.hits[i < static_cast<uint32_t>(drop) ? i : i + 1];
+          selection.hits[i] = collected.hits[kept[i]];
         return;
       }
     }
@@ -314,10 +329,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // What prepareCandidate decided for a track candidate.
   enum class Preparation : uint8_t { kFit, kPLS, kTooFewHits };
 
-  // The work of the prepare kernel for one track candidate.
+  // The work of the prepare kernel for one track candidate, with the allowed fit sizes fitSizes.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE Preparation prepareCandidate(InputHits const& input,
                                                               ::lst::Params_TC::ArrayUxHits const& slots,
                                                               ::lst::LSTObjType type,
+                                                              uint32_t fitSizes,
                                                               Collected& collected,
                                                               Selection& selection,
                                                               FitInput& fitInput,
@@ -331,7 +347,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     }
     collectHits(input, slots, usesPixelSlots(type), collected);
     sortInsideOut(collected);
-    chooseFitHits(input, collected, selection);
+    chooseFitHits(input, collected, fitSizes, selection);
     if (selection.nFit == 0) {
       setUnfit(state, ::lst::kInvalidU32Idx);
       return Preparation::kTooFewHits;

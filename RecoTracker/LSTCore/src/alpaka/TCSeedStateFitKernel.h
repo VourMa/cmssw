@@ -22,18 +22,19 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
-  // One thread per track candidate of the list of N hits: the Broken Line Fit of its prepared hits, its checks, and
-  // the count of its rejections by reason. The hit selection ran before, in the prepare kernel, so that this kernel
-  // keeps only the fit's matrices in registers and local memory.
+  // One thread per track candidate of the list of N hits (list `listIndex`, its entries at `list`): the Broken Line
+  // Fit of its prepared hits, its checks, and the count of its rejections by reason. The hit selection ran before, in
+  // the prepare kernel, so that this kernel keeps only the fit's matrices in registers and local memory.
   template <uint32_t N>
   struct FitCandidatesKernel {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                   ::lst::HitsBaseConst hits,
                                   FitInput const* inputs,
+                                  uint32_t listIndex,
                                   uint32_t const* list,
                                   Counters* counters,
                                   ::lst::FittedState* states) const {
-      const uint32_t size = counters->listSize[fitList(N)];
+      const uint32_t size = counters->listSize[listIndex];
       const float bField = hits.B();
       for (uint32_t i : cms::alpakatools::uniform_elements(acc, size)) {
         const uint32_t candidate = list[i];
@@ -60,8 +61,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   };
 
   template <uint32_t N>
-  void fitCandidates(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, Scratch const& scratch) {
-    static_assert(fitSize(N) == N, "a fit size");
+  void fitCandidates(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, uint32_t list, Scratch const& scratch) {
+    static_assert(N >= kMinFitHits && N <= kMaxFitHits, "a fit size");
     if (nTCs == 0)
       return;
     // The list sizes are known on the device only: the grid covers every track candidate, and the threads beyond the
@@ -73,7 +74,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                         FitCandidatesKernel<N>{},
                         hits,
                         scratch.inputs,
-                        scratch.lists + fitList(N) * nTCs,
+                        list,
+                        scratch.lists + list * nTCs,
                         scratch.counters,
                         scratch.states);
   }

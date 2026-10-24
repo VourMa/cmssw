@@ -47,6 +47,35 @@ namespace lst {
     uint8_t refFallback;  // the reference node of the outer chord is the first fitted node
   };
 
+  // A set of numbers of fitted hits (fit sizes), as the fits of the pixel tracks and of the track candidates take it
+  // from their configuration: one bit per size, bit n for n hits. Sizes are below 32.
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitSizeBit(uint32_t nFit) { return 1u << nFit; }
+
+  // the bits of the sizes of a list
+  template <typename Sizes>
+  constexpr uint32_t fitSizeBits(Sizes const& sizes) {
+    uint32_t bits = 0;
+    for (uint32_t size : sizes)
+      bits |= fitSizeBit(size);
+    return bits;
+  }
+
+  // the largest size of the set not above nHits, 0 if none
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t largestFitSize(uint32_t fitSizes, uint32_t nHits) {
+    for (uint32_t size = nHits < 31 ? nHits : 31; size > 0; --size)
+      if (fitSizes & fitSizeBit(size))
+        return size;
+    return 0;
+  }
+
+  // the number of sizes of the set below nFit
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitSizesBelow(uint32_t fitSizes, uint32_t nFit) {
+    uint32_t count = 0;
+    for (uint32_t size = 0; size < nFit && size < 32; ++size)
+      count += (fitSizes >> size) & 1u;
+    return count;
+  }
+
   // The status of a stored state: every parameter and covariance element finite, else kNonFinite; sign(kappa) equal
   // to the charge (kappa = 0 is a mismatch), else kChargeMismatch; the diagonal variances of the native covariance
   // blocks positive, else kNonPositiveVariance. Shared by the device fits and the host seed building.

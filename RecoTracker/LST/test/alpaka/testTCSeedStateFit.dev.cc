@@ -3,7 +3,9 @@
 // uniform 3.8 T field (T5, T4, pT3, pT5 of 8 to 18 hits, and edge cases) and candidates made to end in every status.
 // Checked: rows, statuses, fitted-hit counts and state hits against expectations; the kOk states against the truth
 // with the tolerances of LSTInputDeviceTestTracks.h; the counters; rows independent of the candidate order and of
-// junk rows beyond the candidate count.
+// junk rows beyond the candidate count. The event runs with the default allowed fit sizes, with every size, and with
+// sizes that drop up to two surplus hits: the fitted-hit counts from each set, the truth, and the rows of the
+// candidates fitted with as many hits as with the default sizes bit for bit as theirs.
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
 
@@ -45,22 +47,26 @@ namespace {
   using ::lst::LSTObjType;
   using tcSeedStateTest::Candidate;
   using tcSeedStateTest::Event;
+  using tcSeedStateTest::expectedTCFitSize;
   using tcSeedStateTest::Ref;
   using tcSeedStateTest::Row;
   using tcSeedStateTest::sameBits;
+  using tcSeedStateTest::TCFitSet;
+  using tcSeedStateTest::tcFitSets;
 
   constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 
   // ---------------------------------------------------------------------------------------------------------------
   // The event
 
-  // what a candidate must give
+  // what a candidate must give with the default sizes
   struct Expected {
     SeedStateStatus status;
     uint32_t nFit;
     uint32_t stateHit;
     int track = -1;  // the generated track and its hit the state sits on, for the truth (kOk)
     int node = -1;
+    uint32_t nCollected = 0;  // the hits its selection collects, of which the fitted hits of each set
   };
 
   struct Builder {
@@ -133,7 +139,8 @@ namespace {
                           nFit,
                           ot.empty() ? ::lst::kInvalidU32Idx : ::lst::encodeStateHitOT(ot.back().row),
                           track,
-                          int(hits.size()) - 1});
+                          int(hits.size()) - 1,
+                          uint32_t(hits.size())});
       return candidate;
     }
   };
@@ -252,7 +259,7 @@ namespace {
         candidate.slots[2 + m][1] = ot[2 * m + 1];
       }
       builder.expected.push_back(
-          {SeedStateStatus::kOk, 8, ::lst::encodeStateHitOT(ot.back().row), track, int(hits.size()) - 1});
+          {SeedStateStatus::kOk, 8, ::lst::encodeStateHitOT(ot.back().row), track, int(hits.size()) - 1, 9});
     }
     {
       // the outer hit of the outermost module moved onto the transverse position of its inner hit: the pair is
@@ -272,7 +279,7 @@ namespace {
         candidate.slots[2 + m][0] = ot[2 * m + 1];
         candidate.slots[2 + m][1] = ot[2 * m];
       }
-      builder.expected.push_back({SeedStateStatus::kOk, 8, ::lst::encodeStateHitOT(ot[8].row), track, 8});
+      builder.expected.push_back({SeedStateStatus::kOk, 8, ::lst::encodeStateHitOT(ot[8].row), track, 8, 9});
     }
     {
       // the pixel hits outside the OT hits (a pT3 of outer pixel hits): the state on pixel slot 3 of a 6-hit pixel
@@ -294,7 +301,7 @@ namespace {
         candidate.slots[2 + m][0] = ot[2 * m];
         candidate.slots[2 + m][1] = ot[2 * m + 1];
       }
-      builder.expected.push_back({SeedStateStatus::kOk, 10, ::lst::encodeStateHitPixel(5), track, 9});
+      builder.expected.push_back({SeedStateStatus::kOk, 10, ::lst::encodeStateHitPixel(5), track, 9, 10});
     }
 
     // not fitted
@@ -316,7 +323,7 @@ namespace {
     }
     builder.addHelixCandidate(
         "T4, 4 hits: too few", LSTObjType::T4, helix(2., 1, 0.2, 0.), barrelModules(radii(2)), 0, 0, 0);
-    builder.expected.back() = {SeedStateStatus::kNotFitted, 0, ::lst::kInvalidU32Idx};
+    builder.expected.back() = {SeedStateStatus::kNotFitted, 0, ::lst::kInvalidU32Idx, -1, -1, 4};
 
     // the checks of the state
     {
@@ -372,7 +379,7 @@ namespace {
       candidate.slots[3][1] = ot[3];
       candidate.slots[4][0] = ot[4];
       candidate.slots[4][1] = ot[4];
-      builder.expected.push_back({SeedStateStatus::kChargeMismatch, 5, ::lst::encodeStateHitOT(ot[4].row)});
+      builder.expected.push_back({SeedStateStatus::kChargeMismatch, 5, ::lst::encodeStateHitOT(ot[4].row), -1, -1, 5});
     }
     return builder;
   }
@@ -415,6 +422,7 @@ namespace {
                                            Event const& event,
                                            std::vector<uint32_t> const& order,
                                            float bField,
+                                           uint32_t fitSizes,
                                            uint32_t nSpare = 0,
                                            uint32_t nanHit = ::lst::kTCEmptyHitIdx) {
     const auto inputHost = tcSeedStateTest::makeInput(event, bField);
@@ -431,14 +439,15 @@ namespace {
     ALPAKA_ACCELERATOR_NAMESPACE::lst::TCSeedStatesDeviceCollection seedStates(queue, nTCs, nTCs);
     auto inputs = cms::alpakatools::make_device_buffer<tc::FitInput[]>(queue, nTCs);
     auto states = cms::alpakatools::make_device_buffer<FittedState[]>(queue, nTCs);
-    auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue, tc::kNumFitSizes * nTCs);
+    auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue, tc::numFitLists(fitSizes) * nTCs);
     auto counters = cms::alpakatools::make_device_buffer<tc::Counters>(queue);
     tc::fitSeedStates(queue,
                       input.const_view(),
                       candidates.const_view(),
                       nTCs,
                       seedStates.view(),
-                      {inputs.data(), states.data(), lists.data(), counters.data()});
+                      {inputs.data(), states.data(), lists.data(), counters.data()},
+                      fitSizes);
     ::lst::TCSeedStatesHostCollection host(cms::alpakatools::host(), nTCs, nTCs);
     alpaka::memcpy(queue, host.buffer(), seedStates.buffer());
     alpaka::wait(queue);
@@ -496,12 +505,27 @@ namespace {
     uint32_t nOk = 0, nNotFittedPLS = 0, nTooFewHits = 0, nNonFinite = 0, nChargeMismatch = 0, nNonPositiveVariance = 0;
   };
 
-  // the rows of an event in candidate order against the expectations, and the counters
+  // what a candidate must give with the sizes of `set`: with the default sizes, its expectation; else as many fitted
+  // hits as the largest allowed size not above its collected hits, and not fitted without one
+  Expected expectedWith(Expected const& expected, LSTObjType type, TCFitSet const& set) {
+    if (set.isDefault || type == LSTObjType::pLS)
+      return expected;
+    Expected result = expected;
+    result.nFit = expectedTCFitSize(set, expected.nCollected);
+    if (result.nFit == 0) {
+      result.status = SeedStateStatus::kNotFitted;
+      result.stateHit = ::lst::kInvalidU32Idx;
+    }
+    return result;
+  }
+
+  // the rows of an event in candidate order against the expectations with the sizes of `set`, and the counters
   Counts evaluate(Checks& checks,
                   std::string const& prefix,
                   Builder const& builder,
                   std::vector<uint32_t> const& order,
-                  ::lst::TCSeedStatesHostCollection const& result) {
+                  ::lst::TCSeedStatesHostCollection const& result,
+                  TCFitSet const& set) {
     auto const view = result.const_view();
     auto const state = view.state();
     auto const extra = view.extra();
@@ -512,8 +536,11 @@ namespace {
     Counts counts;
     for (uint32_t i = 0; i < n; ++i) {
       Candidate const& candidate = builder.event.candidates[order[i]];
-      Expected const& expected = builder.expected[order[i]];
+      const Expected expected = expectedWith(builder.expected[order[i]], candidate.type, set);
       const std::string& label = candidate.label;
+      if (set.isDefault && candidate.type != LSTObjType::pLS)
+        checks(prefix + "expectations: the fitted hits of the collected hits with the default sizes", 0., "")
+            .require(expectedTCFitSize(set, expected.nCollected) == expected.nFit, label);
       const FittedState fitted = fittedState(view, i);
       const bool pixelSeed =
           candidate.type == LSTObjType::pT3 || candidate.type == LSTObjType::pT5 || candidate.type == LSTObjType::pLS;
@@ -616,10 +643,13 @@ int main() {
     Queue queue(device);
     std::cout << EDM_STRINGIZE(ALPAKA_ACCELERATOR_NAMESPACE) " " << alpaka::getName(device) << "\n";
     Checks checks;
-    const auto inOrder = runFit(queue, builder.event, order, bField);
-    const Counts counts = evaluate(checks, "", builder, order, inOrder);
-    const auto inPermutedOrder = runFit(queue, builder.event, permuted, bField);
-    evaluate(checks, "permuted: ", builder, permuted, inPermutedOrder);
+    TCFitSet const defaults = tcFitSets().front();
+    checks("the default set: the sizes of the fit's default", 0., "")
+        .require(defaults.isDefault && defaults.bits == tc::kDefaultFitSizeBits, "");
+    const auto inOrder = runFit(queue, builder.event, order, bField, defaults.bits);
+    const Counts counts = evaluate(checks, "", builder, order, inOrder, defaults);
+    const auto inPermutedOrder = runFit(queue, builder.event, permuted, bField, defaults.bits);
+    evaluate(checks, "permuted: ", builder, permuted, inPermutedOrder, defaults);
     for (uint32_t i = 0; i < nCandidates; ++i)
       checks("permuted: the rows of the permuted candidates, bit for bit", 0., "")
           .require(sameRow(inPermutedOrder.const_view(), i, inOrder.const_view(), permuted[i]),
@@ -633,8 +663,8 @@ int main() {
       tcSeedStateTest::Event event = builder.event;
       const uint32_t nanHit = event.nOT();
       event.ot.push_back({kNaN, kNaN, kNaN, {kNaN, kNaN, kNaN, kNaN, kNaN, kNaN}, 0x10000000u + nanHit, 0});
-      const auto plain = runFit(queue, event, order, bField);
-      const auto spare = runFit(queue, event, order, bField, kSpareRows, nanHit);
+      const auto plain = runFit(queue, event, order, bField, defaults.bits);
+      const auto spare = runFit(queue, event, order, bField, defaults.bits, kSpareRows, nanHit);
       checks("spare rows: nTCs rows", 0., "")
           .require(uint32_t(spare.const_view().state().metadata().size()) == nCandidates &&
                        spare.const_view().extra().nTCs() == nCandidates,
@@ -644,8 +674,8 @@ int main() {
             .require(sameRow(spare.const_view(), i, plain.const_view(), i), builder.event.candidates[i].label);
       checks("spare rows: the same counters", 0., "").require(sameCounters(spare, plain), "");
     }
-    const auto empty = runFit(queue, builder.event, {}, bField);
-    evaluate(checks, "no candidates: ", builder, {}, empty);
+    const auto empty = runFit(queue, builder.event, {}, bField, defaults.bits);
+    evaluate(checks, "no candidates: ", builder, {}, empty, defaults);
     {
       auto const extra = empty.const_view().extra();
       checks("no candidates: every counter zero", 0., "")
@@ -656,6 +686,35 @@ int main() {
     std::cout << "  rows: " << counts.nOk << " kOk, " << counts.nNotFittedPLS << " pLS, " << counts.nTooFewHits
               << " too few hits, " << counts.nNonFinite << " kNonFinite, " << counts.nChargeMismatch
               << " kChargeMismatch, " << counts.nNonPositiveVariance << " kNonPositiveVariance\n";
+
+    // the other sets of allowed sizes: the expectations of each set, in order and permuted; a candidate fitted with as
+    // many hits as with the default sizes is fitted with the same hits, so its row is the default's bit for bit
+    for (TCFitSet const& set : tcFitSets()) {
+      if (set.isDefault)
+        continue;
+      const std::string prefix = set.name + ": ";
+      const auto setInOrder = runFit(queue, builder.event, order, bField, set.bits);
+      const Counts setCounts = evaluate(checks, prefix, builder, order, setInOrder, set);
+      const auto setPermuted = runFit(queue, builder.event, permuted, bField, set.bits);
+      evaluate(checks, prefix + "permuted: ", builder, permuted, setPermuted, set);
+      for (uint32_t i = 0; i < nCandidates; ++i)
+        checks(prefix + "permuted: the rows of the permuted candidates, bit for bit", 0., "")
+            .require(sameRow(setPermuted.const_view(), i, setInOrder.const_view(), permuted[i]),
+                     builder.event.candidates[permuted[i]].label);
+      uint32_t nSame = 0;
+      for (uint32_t i = 0; i < nCandidates; ++i) {
+        if (setInOrder.const_view().state()[i].nFit() != inOrder.const_view().state()[i].nFit())
+          continue;
+        ++nSame;
+        checks(prefix + "as many fitted hits as with the default sizes: the default's row, bit for bit", 0., "")
+            .require(sameRow(setInOrder.const_view(), i, inOrder.const_view(), i), builder.event.candidates[i].label);
+      }
+      std::cout << "  " << set.name << ": rows " << setCounts.nOk << " kOk, " << setCounts.nNotFittedPLS << " pLS, "
+                << setCounts.nTooFewHits << " too few hits, " << setCounts.nNonFinite << " kNonFinite, "
+                << setCounts.nChargeMismatch << " kChargeMismatch, " << setCounts.nNonPositiveVariance
+                << " kNonPositiveVariance; " << nSame << " of " << nCandidates
+                << " with as many fitted hits as with the default sizes\n";
+    }
     failed = checks.report() || failed;
   }
   std::cout << (failed ? "FAILED" : "passed") << "\n";

@@ -1,6 +1,7 @@
 #ifndef RecoTracker_LST_plugins_alpaka_LSTInputDeviceKernels_h
 #define RecoTracker_LST_plugins_alpaka_LSTInputDeviceKernels_h
 
+#include <array>
 #include <cstdint>
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
@@ -22,21 +23,34 @@ namespace lstInputDevice {
   using ::lst::FitHit;
   using ::lst::FittedState;
 
-  // The Broken Line Fit of a pixel track (the full fit) uses all its hits up to kMaxFitHits; above it, kMaxFitHits
-  // hits taken with a uniform stride, the first and the last hit kept. Tracks with fewer than kMinFitHits hits are
-  // not fitted.
-  constexpr uint32_t kMinFitHits = 4;
+  // The Broken Line Fit of a pixel track (the full fit) can use kMinFitSize to kMaxFitHits hits, one fit kernel per
+  // number. The configuration allows a set of these numbers (fit sizes, Settings::fitSizes, one bit per size:
+  // lst::fitSizeBit), and only the kernels of the allowed sizes run. A track is fitted with the largest allowed size
+  // not above its hit count: with all its hits when its hit count is allowed, else with that many hits taken with a
+  // uniform stride, the first and the last hit kept. Tracks with fewer hits than the smallest allowed size are not
+  // fitted. By default every size from 4 hits, the fewest a track of the pixel pipeline has.
+  constexpr uint32_t kMinFitSize = 3;
   constexpr uint32_t kMaxFitHits = 14;
-  // the inner-tracker-only fit, for the seeds that the output converter may rebuild without their OT hits
+  constexpr std::array<uint32_t, 11> kDefaultFitSizes = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+  constexpr uint32_t kDefaultFitSizeBits = ::lst::fitSizeBits(kDefaultFitSizes);
+  // the inner-tracker-only fit, for the seeds that the output converter may rebuild without their OT hits; it runs
+  // whatever the allowed sizes of the full fit
   constexpr uint32_t kITFitHits = 3;
   // the largest pixel-track hit count: the hit counts are 8-bit columns
   constexpr uint32_t kMaxTrackHits = 255;
 
-  // One list of tracks per fit: list N - kITFitHits holds the full fits of N hits, and list 0 (N = kITFitHits) the
-  // inner-tracker-only fits, no full fit having fewer than kMinFitHits hits.
-  static_assert(kMinFitHits > kITFitHits);
-  constexpr uint32_t kNumFitLists = kMaxFitHits - kITFitHits + 1;
-  ALPAKA_FN_HOST_ACC constexpr uint32_t fitList(uint32_t nFit) { return nFit - kITFitHits; }
+  // One list of tracks per fit: list 0 (kITFitList) holds the inner-tracker-only fits, then one list per allowed
+  // size, the smallest first: the list of the full fits of nFit hits, and the number of lists.
+  constexpr uint32_t kITFitList = 0;
+  constexpr uint32_t kMaxFitLists = kMaxFitHits - kMinFitSize + 2;
+  ALPAKA_FN_HOST_ACC constexpr uint32_t fitList(uint32_t nFit, uint32_t fitSizes) {
+    return 1 + ::lst::fitSizesBelow(fitSizes, nFit);
+  }
+  ALPAKA_FN_HOST_ACC constexpr uint32_t numFitLists(uint32_t fitSizes) {
+    return 1 + ::lst::fitSizesBelow(fitSizes, kMaxFitHits + 1);
+  }
+  static_assert(numFitLists(kDefaultFitSizeBits) == 12 && fitList(4, kDefaultFitSizeBits) == 1 &&
+                fitList(14, kDefaultFitSizeBits) == 11);
 
   // The hits of the fits of one pixel track.
   struct FitInput {
@@ -72,6 +86,7 @@ namespace lstInputDevice {
     uint32_t nPixelHits;             // pixel-track hit indices below this are pixel hits, then the CA's OT hits
     uint32_t nCAOTModules;           // OT modules of the CA (caModuleStart has nCAOTModules + 1 entries)
     uint32_t maxITHitsToDropOTHits;  // at most kITFitHits
+    uint32_t fitSizes;               // the allowed sizes of the full fit, kMinFitSize to kMaxFitHits
   };
 
   // per-event totals: seeds, pLS and pLS hits
@@ -79,9 +94,9 @@ namespace lstInputDevice {
     uint32_t nSeeds, nSegments, nSegmentHits;
   };
 
-  // The sizes of the fit lists and the per-event counters of the seed-state product.
+  // The sizes of the fit lists (numFitLists of them) and the per-event counters of the seed-state product.
   struct Counters {
-    uint32_t listSize[kNumFitLists];
+    uint32_t listSize[kMaxFitLists];
     uint32_t nNotFitted, nNonFinite, nChargeMismatch, nNonPositiveVariance;
     uint32_t nITCandidates, nITTooFewHits, nITNonFinite, nITChargeMismatch, nITNonPositiveVariance;
     uint32_t nPCANotConverged, nPCANonFinite;
@@ -100,7 +115,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
 
   // Per pixel track: an unfit state, and for a track with an EDM track (edmIndex >= 0) and a supported hit count,
   // the hits of its fits, its pLS hit slots and its entry in the lists of its fits.
-  // Lists holds kNumFitLists lists of nTracks entries; counters must be zero.
+  // Lists holds numFitLists(settings.fitSizes) lists of nTracks entries; counters must be zero.
   void prepareTracks(Queue& queue,
                      ::reco::TrackBlocksConstView tracks,
                      uint32_t nTracks,
@@ -118,17 +133,39 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                      uint32_t* lists,
                      Counters* counters);
 
-  // The Broken Line Fit of the tracks in list N - kITFitHits: the full fits of N hits into states, or for
-  // N = kITFitHits the inner-tracker-only fits into itStates. One instantiation per compilation unit.
+  // The Broken Line Fit of the tracks in list `list`: the full fits of N hits into states. One instantiation per
+  // compilation unit.
   template <uint32_t N>
   void fitTracks(Queue& queue,
                  uint32_t nTracks,
                  FitInput const* inputs,
                  float bField,
+                 uint32_t list,
                  uint32_t const* lists,
                  Counters* counters,
-                 FittedState* states,
-                 FittedState* itStates);
+                 FittedState* states);
+
+  // The Broken Line Fit of the tracks in list kITFitList: the inner-tracker-only fits into itStates. In the
+  // compilation unit of the full fits of kITFitHits hits.
+  void fitInnerTrackerTracks(Queue& queue,
+                             uint32_t nTracks,
+                             FitInput const* inputs,
+                             float bField,
+                             uint32_t const* lists,
+                             Counters* counters,
+                             FittedState* itStates);
+
+  // Every fit of the producer: the inner-tracker-only fits, then the full fits of each allowed size (fitSizes), the
+  // smallest first; the kernels of the other sizes are not launched.
+  void fitAllTracks(Queue& queue,
+                    uint32_t nTracks,
+                    FitInput const* inputs,
+                    float bField,
+                    uint32_t fitSizes,
+                    uint32_t const* lists,
+                    Counters* counters,
+                    FittedState* states,
+                    FittedState* itStates);
 
   // Per track with a full state of status kOk: the closest approach to the beam line and the pLS.
   void makePixelSegments(Queue& queue,

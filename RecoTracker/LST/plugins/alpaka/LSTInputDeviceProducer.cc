@@ -33,6 +33,7 @@
 #include "MagneticField/Engine/interface/MagneticField.h"
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 #include "RecoTracker/LST/interface/BLFSeedFromState.h"
+#include "RecoTracker/LST/plugins/LSTFitSizes.h"
 #include "RecoTracker/LST/interface/alpaka/LSTSeedFitModulesCollection.h"
 #include "RecoTracker/LSTCore/interface/LSTOTHits.h"
 #include "RecoTracker/LSTCore/interface/LSTPixelTrackHits.h"
@@ -56,6 +57,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         : SynchronizingEDProducer<>(iConfig),
           ptCut_(iConfig.getParameter<double>("ptCut")),
           maxITHitsToDropOTHitsPurePLS_(iConfig.getParameter<int>("maxITHitsToDropOTHitsPurePLS")),
+          fitSizes_(lst::configuredFitSizes(iConfig.getParameter<std::vector<uint32_t>>("fitSizes"),
+                                            ::lstInputDevice::kMinFitSize,
+                                            ::lstInputDevice::kMaxFitHits,
+                                            "LSTInputDeviceProducer",
+                                            "fitSizes")),
           produceSeeds_(iConfig.getParameter<bool>("produceSeeds")),
           pixelTracksSoAToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracksSoA"))),
           pixelTracksToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
@@ -94,6 +100,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "a pixel track whose last hit is in the OT and that has at most this many IT hits also gets an IT-only "
               "fit, for the pLS seed that LSTOutputConverter rebuilds without its OT hits; must equal the converters' "
               "maxITHitsToDropOTHitsPurePLS, and be at most 3");
+      desc.add<std::vector<uint32_t>>("fitSizes",
+                                      std::vector<uint32_t>(::lstInputDevice::kDefaultFitSizes.begin(),
+                                                            ::lstInputDevice::kDefaultFitSizes.end()))
+          ->setComment(
+              "the numbers of hits the Broken Line Fit of a pixel track may use, each from 3 to 14, one fit kernel "
+              "each: a track is fitted with the largest of them not above its hit count, its hits taken with a "
+              "uniform stride that keeps the first and the last hit; a track with fewer hits than the smallest is not "
+              "fitted; the inner-tracker-only fit always uses 3 hits");
       desc.add<edm::InputTag>("pixelTracksSoA", edm::InputTag("hltPhase2PixelTrackTorchHighPuritySelector"));
       desc.add<edm::InputTag>("pixelTracks", edm::InputTag("hltPhase2PixelTracks"))
           ->setComment("the reco::Tracks of pixelTracksSoA and their index map, for the fitted tracks' rechits");
@@ -134,7 +148,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                                 bField_,
                                                 pixelHits.nHits(),
                                                 static_cast<uint32_t>(caModuleStart.size() - 1),
-                                                static_cast<uint32_t>(std::max(maxITHitsToDropOTHitsPurePLS_, 0))};
+                                                static_cast<uint32_t>(std::max(maxITHitsToDropOTHitsPurePLS_, 0)),
+                                                fitSizes_};
 
       edmIndex_.emplace(cms::alpakatools::make_host_buffer<int32_t[]>(queue, nTracks_));
       for (uint32_t track = 0; track < nTracks_; ++track)
@@ -150,7 +165,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
       // the hits of each fit, the per-N track lists and the counters
       auto inputs = cms::alpakatools::make_device_buffer<::lstInputDevice::FitInput[]>(queue, nTracks_);
-      auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue, ::lstInputDevice::kNumFitLists * nTracks_);
+      auto lists =
+          cms::alpakatools::make_device_buffer<uint32_t[]>(queue, ::lstInputDevice::numFitLists(fitSizes_) * nTracks_);
       counters_.emplace(cms::alpakatools::make_device_buffer<::lstInputDevice::Counters>(queue));
       alpaka::memset(queue, *counters_, 0);
       candidates_.emplace(cms::alpakatools::make_device_buffer<PixelSegmentCandidate[]>(queue, nTracks_));
@@ -173,7 +189,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                     itStates_->data(),
                                     lists.data(),
                                     counters_->data());
-      fitAllTracks(queue, inputs.data(), lists.data());
+      lstInputDevice::fitAllTracks(queue,
+                                   nTracks_,
+                                   inputs.data(),
+                                   bField_,
+                                   fitSizes_,
+                                   lists.data(),
+                                   counters_->data(),
+                                   states_->data(),
+                                   itStates_->data());
       lstInputDevice::makePixelSegments(
           queue, nTracks_, settings, states_->data(), candidates_->data(), counters_->data());
 
@@ -311,29 +335,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     using FittedState = ::lstInputDevice::FittedState;
     using PixelSegmentCandidate = ::lstInputDevice::PixelSegmentCandidate;
 
-    // the fit of every list: the inner-tracker-only fits and the full fits of each number of hits
-    void fitAllTracks(Queue& queue, ::lstInputDevice::FitInput const* inputs, uint32_t const* lists) {
-      auto* counters = counters_->data();
-      auto* states = states_->data();
-      auto* itStates = itStates_->data();
-      lstInputDevice::fitTracks<3>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<4>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<5>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<6>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<7>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<8>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<9>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<10>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<11>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<12>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<13>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      lstInputDevice::fitTracks<14>(queue, nTracks_, inputs, bField_, lists, counters, states, itStates);
-      static_assert(::lstInputDevice::kITFitHits == 3 && ::lstInputDevice::kMaxFitHits == 14,
-                    "one fitTracks call and one compilation unit per number of fitted hits");
-    }
-
     const float ptCut_;
     const int maxITHitsToDropOTHitsPurePLS_;
+    const uint32_t fitSizes_;  // one bit per allowed number of hits of the full fit (lst::fitSizeBit)
     const bool produceSeeds_;
     const device::EDGetToken<reco::TracksSoACollection> pixelTracksSoAToken_;
     const edm::EDGetTokenT<::reco::TrackCollection> pixelTracksToken_;

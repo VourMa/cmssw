@@ -12,6 +12,7 @@
 #include "RecoTracker/LSTCore/interface/Common.h"
 #include "RecoTracker/LSTCore/interface/LSTInputHostCollection.h"
 #include "RecoTracker/LSTCore/interface/PixelSegmentParameters.h"
+#include "RecoTracker/LSTCore/interface/SeedStateFitTypes.h"
 #include "RecoTracker/LSTCore/interface/SeedStateSoA.h"
 #include "RecoTracker/LSTCore/interface/TrackCandidatesHostCollection.h"
 
@@ -185,6 +186,34 @@ namespace tcSeedStateTest {
 
   // the same float bits: a copied value, NaN included
   inline bool sameBits(float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b); }
+
+  // A set of allowed numbers of fitted hits as the producer's configuration gives it, and its bits.
+  struct TCFitSet {
+    std::string name;
+    std::vector<uint32_t> sizes;
+    uint32_t bits;
+    bool isDefault;
+  };
+
+  // the default sizes (14, 12, 10, 8, 6, 5); every size from 5 to 14; and 7, 10, 13, a set that drops up to two
+  // surplus hits and fits no candidate of fewer than 7 hits
+  inline std::vector<TCFitSet> tcFitSets() {
+    auto make = [](std::string const& name, std::vector<uint32_t> const& sizes, bool isDefault) {
+      return TCFitSet{name, sizes, ::lst::fitSizeBits(sizes), isDefault};
+    };
+    return {make("default", {5, 6, 8, 10, 12, 14}, true),
+            make("every size", {5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, false),
+            make("sizes 7, 10, 13", {7, 10, 13}, false)};
+  }
+
+  // the number of fitted hits of n selected hits: the largest size of the set not above n, 0 if none
+  inline uint32_t expectedTCFitSize(TCFitSet const& set, uint32_t n) {
+    uint32_t size = 0;
+    for (uint32_t s : set.sizes)
+      if (s <= n && s > size)
+        size = s;
+    return size;
+  }
 
 }  // namespace tcSeedStateTest
 

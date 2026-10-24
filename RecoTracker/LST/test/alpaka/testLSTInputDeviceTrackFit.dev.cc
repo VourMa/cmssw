@@ -7,8 +7,11 @@
 // Checked: the state against the noiseless truth at the last hit; its invariance under rotations of the input about
 // the beam axis; every status of the checks; the range of the stored phi; the sign of deltaPhi and the pixel type it
 // gives; the stride above 14 hits with the last hit last; the inner-tracker-only selection and fit; the pLS hit slots.
-// Each tolerance is defined and justified where it is declared; the largest deviation of each check is printed with
-// it.
+// Every case runs with the default allowed sizes of the full fit and with fewer sizes (even only; odd only with 3):
+// the size of each fit, the hits kept by the stride (first and last, the last hit the last node), the truth. The
+// configuration of the sizes and the size functions on the host, the default against the functions before the sizes
+// were configurable. Each tolerance is defined and justified where it is declared; the largest deviation of each check
+// is printed with it.
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
 
@@ -35,6 +38,8 @@
 #include "HeterogeneousCore/AlpakaInterface/interface/devices.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
+#include "FWCore/Utilities/interface/EDMException.h"
+#include "RecoTracker/LST/plugins/LSTFitSizes.h"
 #include "RecoTracker/LST/plugins/alpaka/LSTInputDeviceTrackFit.h"
 #include "RecoTracker/LST/test/BLFTestStates.h"
 #include "RecoTracker/LST/test/alpaka/LSTInputDeviceTestTracks.h"
@@ -121,21 +126,24 @@ namespace {
     bool expectITCandidate = false;
     // the status of the inner-tracker-only fit when it runs
     SeedStateStatus expectedITFitStatus = SeedStateStatus::kOk;
+    // the expected status holds only when every hit is fitted
+    bool statusOfAllHits = false;
   };
 
   // the slots, hitDetBits and the hit counts of a prepared track against its source hits
-  void checkSlots(Checks& checks, Case const& c, TestOutput const& out) {
+  void checkSlots(Checks& checks, std::string const& prefix, Case const& c, TestOutput const& out) {
     const uint32_t nHits = c.track.nHits;
     PixelSegmentCandidate const& candidate = out.candidate;
     const uint32_t nSlots = std::min<uint32_t>(nHits, ::lst::kMaxPLSHitsInHitsSoA);
-    checks("slots: nHits, nSlots", 0., "").require(candidate.nHits == nHits && candidate.nSlots == nSlots, c.label);
+    checks(prefix + "slots: nHits, nSlots", 0., "")
+        .require(candidate.nHits == nHits && candidate.nSlots == nSlots, c.label);
     std::vector<uint32_t> positions(out.nFit);
     fit::fitHitPositions(nHits, out.nFit, positions.data());
     for (uint32_t slot = 0; slot < nSlots; ++slot) {
       const uint32_t position = ::lst::pixelSegmentHitOfSlot(slot, nSlots, nHits);
       TestHit const& source = c.hits[position];
       FitHit const& hit = candidate.slotHits[slot];
-      checks("slots: hit index, detId, cluster size, position", 0., "")
+      checks(prefix + "slots: hit index, detId, cluster size, position", 0., "")
           .require(candidate.slotHitIndex[slot] == source.index && candidate.slotDetId[slot] == source.detId &&
                        candidate.slotClusterSize[slot] == source.clusterSize && same(hit.x, source.x) &&
                        same(hit.y, source.y) && same(hit.z, source.z),
@@ -146,28 +154,28 @@ namespace {
           bool identical = true;
           for (int k = 0; k < 6; ++k)
             identical = identical && same(hit.cov[k], out.input.hits[i].cov[k]);
-          checks("slots: covariance identical to the fit's input", 0., "").require(identical, c.label);
+          checks(prefix + "slots: covariance identical to the fit's input", 0., "").require(identical, c.label);
         }
     }
     const uint32_t nBits = std::min<uint32_t>(nHits, ::lst::kMaxPLSHitBitsInHitsSoA);
     uint8_t bits = 0;
     for (uint32_t bit = 0; bit < nBits; ++bit)
       bits |= c.hits[::lst::pixelSegmentHitOfSlot(bit, nBits, nHits)].isOT << bit;
-    checks("slots: hitDetBits", 0., "").require(candidate.hitDetBits == bits, c.label);
+    checks(prefix + "slots: hitDetBits", 0., "").require(candidate.hitDetBits == bits, c.label);
     uint32_t nIT = 0;
     for (auto const& hit : c.hits)
       nIT += hit.isOT ? 0 : 1;
-    checks("slots: nITHits", 0., "").require(candidate.nITHits == nIT && out.nITHits == nIT, c.label);
+    checks(prefix + "slots: nITHits", 0., "").require(candidate.nITHits == nIT && out.nITHits == nIT, c.label);
   }
 
   // the inputs of the full fit against the source hits at the positions of the stride
-  void checkFitInputs(Checks& checks, Case const& c, TestOutput const& out) {
+  void checkFitInputs(Checks& checks, std::string const& prefix, Case const& c, TestOutput const& out) {
     std::vector<uint32_t> positions(out.nFit);
     fit::fitHitPositions(c.track.nHits, out.nFit, positions.data());
     for (uint32_t i = 0; i < out.nFit; ++i) {
       TestHit const& source = c.hits[positions[i]];
       FitHit const& hit = out.input.hits[i];
-      checks("fit inputs: positions of the selected hits", 0., "")
+      checks(prefix + "fit inputs: positions of the selected hits", 0., "")
           .require(same(hit.x, source.x) && same(hit.y, source.y) && same(hit.z, source.z), c.label);
       float cov[6];
       fit::hitCovariance(frameOf(source), source.varX, source.varY, cov);
@@ -176,7 +184,7 @@ namespace {
       double deviation = 0.;
       for (int k = 0; k < 6; ++k)
         deviation = std::max(deviation, std::abs(double(hit.cov[k]) - cov[k]) / scale);
-      checks("fit inputs: hit covariance, host vs kernel", kHitCovariance, "rel").add(deviation, c.label);
+      checks(prefix + "fit inputs: hit covariance, host vs kernel", kHitCovariance, "rel").add(deviation, c.label);
     }
   }
 
@@ -388,6 +396,7 @@ namespace {
         c.hits.push_back(hit);
       }
       c.track = TestTrack{0, 5, 1, builder.settings};
+      c.statusOfAllHits = true;  // with fewer hits, the status depends on the hits dropped
       builder.cases.push_back(c);
     }
 
@@ -447,39 +456,75 @@ namespace {
 
   bool isOk(FittedState const& state) { return state.status == static_cast<uint8_t>(SeedStateStatus::kOk); }
 
-  bool evaluate(std::vector<Case> const& cases, TestOutput const* outputs, double bField) {
+  // The outputs of the cases run with the allowed sizes of `set`. The checks of the default sizes keep their names,
+  // those of the other sets are prefixed with the name of the set.
+  bool evaluate(std::vector<Case> const& cases, TestOutput const* outputs, double bField, FitSet const& set) {
     Checks checks;
+    const std::string prefix = set.isDefault ? std::string() : set.name + ": ";
     int nNotConvergedPCA = 0, nBeyondTurn = 0;
     for (std::size_t i = 0; i < cases.size(); ++i) {
       Case const& c = cases[i];
       TestOutput const& out = outputs[i];
       FittedState const& state = out.state;
       const uint32_t nHits = c.track.nHits;
+      const uint32_t expectedFit = expectedFitSize(set, nHits);
+      const bool expectPrepared = c.track.hasEdmTrack && nHits <= kMaxTrackHits && expectedFit > 0;
+      // a case expected not to be fitted for its hit count is fitted if the set allows it: a noiseless helix
+      const SeedStateStatus expectedStatus = !expectPrepared ? SeedStateStatus::kNotFitted
+                                             : c.expectedStatus == SeedStateStatus::kNotFitted ? SeedStateStatus::kOk
+                                                                                               : c.expectedStatus;
 
       // statuses and the prepared fits
-      checks("prepared iff an EDM track and 4 to 255 hits", 0., "").require(out.prepared == c.expectPrepared, c.label);
+      if (set.isDefault)
+        checks("prepared iff an EDM track and 4 to 255 hits", 0., "")
+            .require(out.prepared == c.expectPrepared && expectPrepared == c.expectPrepared, c.label);
+      checks(prefix + "prepared iff an EDM track, at most 255 hits and an allowed size not above them", 0., "")
+          .require(out.prepared == expectPrepared, c.label);
       if (c.kind == Kind::kTruth && !c.noiseless) {
         // smeared hits: the 1/pT resolution can flip the sign of a stiff track's curvature; not asserted
+      } else if (c.statusOfAllHits && expectedFit < nHits) {
+        // the expected status needs every hit fitted; not asserted
       } else if (c.kind != Kind::kRotated) {
-        checks("status as expected", 0., "")
-            .require(state.status == static_cast<uint8_t>(c.expectedStatus),
+        checks(prefix + "status as expected", 0., "")
+            .require(state.status == static_cast<uint8_t>(expectedStatus),
                      c.label + " status " + statusName(state.status));
       }
       if (!out.prepared) {
-        checks("unprepared: kNotFitted, nFit 0, NaN kappa, invalid stateHit", 0., "")
+        checks(prefix + "unprepared: kNotFitted, nFit 0, NaN kappa, invalid stateHit", 0., "")
             .require(state.status == static_cast<uint8_t>(SeedStateStatus::kNotFitted) && state.nFit == 0 &&
                          std::isnan(state.row.kappa) && state.stateHit == ::lst::kInvalidU32Idx &&
                          out.itState.status == static_cast<uint8_t>(SeedStateStatus::kNotFitted),
                      c.label);
         continue;
       }
-      checks("full fit: nFit = min(nHits, 14), stateHit = last hit", 0., "")
-          .require(out.nFit == std::min(nHits, kMaxFitHits) &&
-                       state.stateHit == ::lst::encodeStateHitPixel(nHits - 1) &&
+      if (set.isDefault)
+        checks("full fit: nFit = min(nHits, 14), stateHit = last hit", 0., "")
+            .require(out.nFit == std::min(nHits, kMaxFitHits) &&
+                         state.stateHit == ::lst::encodeStateHitPixel(nHits - 1) &&
+                         (state.status == static_cast<uint8_t>(SeedStateStatus::kNonFinite) || state.nFit == out.nFit),
+                     c.label);
+      checks(prefix + "full fit: nFit = the largest allowed size not above nHits, stateHit = last hit", 0., "")
+          .require(out.nFit == expectedFit && state.stateHit == ::lst::encodeStateHitPixel(nHits - 1) &&
                        (state.status == static_cast<uint8_t>(SeedStateStatus::kNonFinite) || state.nFit == out.nFit),
                    c.label);
-      checkSlots(checks, c, out);
-      checkFitInputs(checks, c, out);
+      {
+        // the hits kept: the stride of the pixel-track fit, increasing, the first hit first and the last hit the
+        // last node
+        std::vector<uint32_t> positions(out.nFit);
+        fit::fitHitPositions(nHits, out.nFit, positions.data());
+        bool increasing = !positions.empty() && positions.front() == 0 && positions.back() == nHits - 1;
+        for (uint32_t k = 1; k < positions.size(); ++k)
+          increasing = increasing && positions[k] > positions[k - 1];
+        checks(prefix + "fitted hits: the stride of the pixel-track fit, first hit first, last hit last", 0., "")
+            .require(increasing && positions == referenceStride(nHits, out.nFit), c.label);
+        checks(prefix + "fitted hits: the last fit input is the last hit", 0., "")
+            .require(out.nFit > 0 && same(out.input.hits[out.nFit - 1].x, c.hits[nHits - 1].x) &&
+                         same(out.input.hits[out.nFit - 1].y, c.hits[nHits - 1].y) &&
+                         same(out.input.hits[out.nFit - 1].z, c.hits[nHits - 1].z),
+                     c.label);
+      }
+      checkSlots(checks, prefix, c, out);
+      checkFitInputs(checks, prefix, c, out);
 
       // the inner-tracker-only selection, against the rule of LSTOutputConverter
       std::vector<uint32_t> itPositions;
@@ -489,52 +534,54 @@ namespace {
       const bool expectCandidate =
           c.hits[nHits - 1].isOT && itPositions.size() <= c.track.settings.maxITHitsToDropOTHits;
       const bool expectFit = expectCandidate && itPositions.size() == kITFitHits;
-      checks("IT-only: candidate iff last hit OT and nIT <= maxITHitsToDropOTHits; fit iff also nIT = 3", 0., "")
+      checks(
+          prefix + "IT-only: candidate iff last hit OT and nIT <= maxITHitsToDropOTHits; fit iff also nIT = 3", 0., "")
           .require(out.itCandidate == expectCandidate && out.itFit == expectFit, c.label);
       if (c.kind == Kind::kIT)
-        checks("IT-only: the case is what it is meant to test", 0., "")
+        checks(prefix + "IT-only: the case is what it is meant to test", 0., "")
             .require(expectCandidate == c.expectITCandidate, c.label);
       const SeedStateStatus expectedITStatus = expectFit ? c.expectedITFitStatus : SeedStateStatus::kNotFitted;
-      checks("IT-only: status as expected", 0., "")
+      checks(prefix + "IT-only: status as expected", 0., "")
           .require(out.itState.status == static_cast<uint8_t>(expectedITStatus),
                    c.label + " status " + statusName(out.itState.status));
-      checks("IT-only: stateHit = last IT hit", 0., "")
+      checks(prefix + "IT-only: stateHit = last IT hit", 0., "")
           .require(out.itState.stateHit ==
                        (itPositions.empty() ? ::lst::kInvalidU32Idx : ::lst::encodeStateHitPixel(itPositions.back())),
                    c.label);
       if (expectFit && isOk(out.itState)) {
-        checks("IT-only: nFit = 3", 0., "").require(out.itState.nFit == kITFitHits, c.label);
-        checkTruth(checks, "IT-only ", out.itState, c.generated, itPositions.back(), bField, c.label);
+        checks(prefix + "IT-only: nFit = 3", 0., "").require(out.itState.nFit == kITFitHits, c.label);
+        checkTruth(checks, prefix + "IT-only ", out.itState, c.generated, itPositions.back(), bField, c.label);
         bool identical = true;
         for (uint32_t k = 0; k < kITFitHits; ++k) {
           TestHit const& source = c.hits[itPositions[k]];
           identical = identical && same(out.input.itHits[k].x, source.x) && same(out.input.itHits[k].y, source.y) &&
                       same(out.input.itHits[k].z, source.z);
         }
-        checks("IT-only: the fitted hits are the IT hits", 0., "").require(identical, c.label);
+        checks(prefix + "IT-only: the fitted hits are the IT hits", 0., "").require(identical, c.label);
       }
       if (!expectFit)
-        checks("IT-only: not fitted -> NaN kappa, nFit 0", 0., "")
+        checks(prefix + "IT-only: not fitted -> NaN kappa, nFit 0", 0., "")
             .require(std::isnan(out.itState.row.kappa) && out.itState.nFit == 0, c.label);
 
       // the stride
       if (c.kind == Kind::kStride) {
+        const uint32_t largest = largestSize(set);
         std::vector<uint32_t> positions(out.nFit);
         fit::fitHitPositions(nHits, out.nFit, positions.data());
         bool increasing = positions.front() == 0 && positions.back() == nHits - 1;
         for (uint32_t k = 1; k < out.nFit; ++k)
           increasing = increasing && positions[k] > positions[k - 1];
-        checks("stride: 14 increasing positions, first and last hit", 0., "")
-            .require(out.nFit == kMaxFitHits && increasing, c.label);
-        checks("stride: as the pixel-track fit", 0., "")
-            .require(positions == referenceStride(nHits, kMaxFitHits), c.label);
+        checks(prefix + "stride: " + std::to_string(largest) + " increasing positions, first and last hit", 0., "")
+            .require(out.nFit == largest && increasing, c.label);
+        checks(prefix + "stride: as the pixel-track fit", 0., "")
+            .require(positions == referenceStride(nHits, largest), c.label);
       }
 
       if (!isOk(state) || !c.noiseless || c.kind == Kind::kRotated)
         continue;
 
       // the noiseless truth at the last hit
-      checkTruth(checks, "", state, c.generated, nHits - 1, bField, c.label);
+      checkTruth(checks, prefix, state, c.generated, nHits - 1, bField, c.label);
 
       // the pLS: deltaPhi and its sign, the pixel type, the uniform-field identities
       Helix const& helix = c.generated.helix;
@@ -547,38 +594,38 @@ namespace {
       PixelSegmentCandidate const& candidate = out.candidate;
       if (candidate.pcaStatus != ::lst::PixelSegmentClosestApproach::kValid) {
         ++nNotConvergedPCA;
-        checks("pLS: closest approach valid within the turn cut", 0., "").require(false, c.label);
+        checks(prefix + "pLS: closest approach valid within the turn cut", 0., "").require(false, c.label);
         continue;
       }
       const double ptIn = bField / std::abs(state.row.kappa);
       const bool expectPLS = ptIn > c.track.settings.ptCut;  // ptErr > 0 widens the acceptance only
-      checks("pLS: made for ptIn > ptCut", 0., "")
+      checks(prefix + "pLS: made for ptIn > ptCut", 0., "")
           .require(!expectPLS || candidate.pixelType != ::lst::PixelType::kInvalid, c.label);
       if (candidate.pixelType == ::lst::PixelType::kInvalid)
         continue;
       const double deltaPhiTruth = wrap(std::atan2(truth.position[1], truth.position[0]) - truth.phi);
-      checks("pLS: deltaPhi vs truth", kTruthSigmas, "sigma")
+      checks(prefix + "pLS: deltaPhi vs truth", kTruthSigmas, "sigma")
           .add(std::max(0., std::abs(candidate.deltaPhi - deltaPhiTruth) - kDeltaPhiPosition) /
                    std::sqrt(state.row.covCircle[0]),
                c.label);
       // the sign of deltaPhi decides the low-pT pixel type; at high pT the turn to the last hit can be smaller than the
       // azimuth of the beam-spot offset seen from the origin
       if (ptIn < 2.)
-        checks("pLS: sign(deltaPhi) = charge (prompt, ptIn < 2 GeV)", 0., "")
+        checks(prefix + "pLS: sign(deltaPhi) = charge (prompt, ptIn < 2 GeV)", 0., "")
             .require((candidate.deltaPhi > 0.f) == (helix.charge > 0), c.label);
       const ::lst::PixelType expectedType =
           ptIn >= 2. ? ::lst::PixelType::kHighPt
                      : (helix.charge > 0 ? ::lst::PixelType::kLowPtPosCurv : ::lst::PixelType::kLowPtNegCurv);
-      checks("pLS: pixel type from ptIn and the sign of deltaPhi", 0., "")
+      checks(prefix + "pLS: pixel type from ptIn and the sign of deltaPhi", 0., "")
           .require(candidate.pixelType == expectedType, c.label);
-      checks("pLS: ptIn = B/|kappa|, phi = stored phi, charge", 0., "")
+      checks(prefix + "pLS: ptIn = B/|kappa|, phi = stored phi, charge", 0., "")
           .require(candidate.ptIn == c.track.settings.bField / std::abs(state.row.kappa) &&
                        candidate.phi == state.row.phi && candidate.charge == state.row.charge,
                    c.label);
       // the device asinh against the host's: a few ulps
-      checks("pLS: eta = asinh(cot)", 4., "ulp")
+      checks(prefix + "pLS: eta = asinh(cot)", 4., "ulp")
           .add(std::abs(candidate.eta - std::asinh(state.row.cotTheta)) / ulp(candidate.eta), c.label);
-      checks("pLS: ptPCA = ptIn (uniform field)", kPtIdentity, "rel")
+      checks(prefix + "pLS: ptPCA = ptIn (uniform field)", kPtIdentity, "rel")
           .add(std::abs(candidate.kinematics.ptPCA - candidate.ptIn) / candidate.ptIn, c.label);
     }
 
@@ -589,14 +636,14 @@ namespace {
         continue;
       FittedState const& rotated = outputs[i].state;
       FittedState const& base = outputs[c.base].state;
-      checks("rotation: same status", 0., "").require(rotated.status == base.status, c.label);
+      checks(prefix + "rotation: same status", 0., "").require(rotated.status == base.status, c.label);
       if (!isOk(rotated) || !isOk(base))
         continue;
       const bool exact = c.quarterTurns >= 0;
       const double sigmas = exact ? kRotationSigmas : kGenericRotationSigmas;
       const double position = exact ? kRotationPosition : kGenericRotationPosition;
       const double covariance = exact ? kRotationCovariance : kGenericRotationCovariance;
-      const std::string kind = exact ? "rotation by k x 90 deg: " : "rotation by 0.7 rad: ";
+      const std::string kind = prefix + (exact ? "rotation by k x 90 deg: " : "rotation by 0.7 rad: ");
       auto const& r = rotated.row;
       auto const& b = base.row;
       auto inSigmas = [](double deviation, double sigma, double value) {
@@ -753,12 +800,65 @@ namespace {
       }
     }
     for (uint32_t nHits = 4; nHits <= 255; ++nHits) {
-      const uint32_t nFit = fit::nFitHits(nHits);
+      const uint32_t nFit = fit::nFitHits(nHits, ::lstInputDevice::kDefaultFitSizeBits);
       std::vector<uint32_t> positions(nFit);
       fit::fitHitPositions(nHits, nFit, positions.data());
       checks("fitHitPositions: as the pixel-track fit, 4 to 255 hits", 0., "")
           .require(positions == referenceStride(nHits, nFit), "nHits " + std::to_string(nHits));
     }
+
+    // the default sizes against the functions before the sizes were configurable: a track fitted iff it has 4 to 255
+    // hits, with min(nHits, 14) of them
+    checks("default sizes: the bits of the producer's default", 0., "")
+        .require(::lstInputDevice::kDefaultFitSizeBits == fitSets().front().bits && fitSets().front().isDefault, "");
+    for (uint32_t nHits = 0; nHits <= 300; ++nHits) {
+      const uint32_t bits = ::lstInputDevice::kDefaultFitSizeBits;
+      checks("default sizes: fitted iff 4 to 255 hits, with min(nHits, 14) hits", 0., "")
+          .require(fit::isFitted(nHits, bits) == (nHits >= 4 && nHits <= 255) &&
+                       (nHits < 4 || fit::nFitHits(nHits, bits) == std::min(nHits, kMaxFitHits)),
+                   "nHits " + std::to_string(nHits));
+    }
+    // every set: the size of the fit, and the stride of that many hits, increasing, from the first to the last hit
+    for (FitSet const& set : fitSets())
+      for (uint32_t nHits = 0; nHits <= 300; ++nHits) {
+        const std::string label = set.name + ", nHits " + std::to_string(nHits);
+        const uint32_t nFit = fit::nFitHits(nHits, set.bits);
+        checks("sizes: the largest allowed size not above nHits; fitted iff one and at most 255 hits", 0., "")
+            .require(nFit == expectedFitSize(set, nHits) &&
+                         fit::isFitted(nHits, set.bits) == (nFit > 0 && nHits <= kMaxTrackHits),
+                     label);
+        if (nFit == 0 || nHits > kMaxTrackHits)
+          continue;
+        std::vector<uint32_t> positions(nFit);
+        fit::fitHitPositions(nHits, nFit, positions.data());
+        bool increasing = positions.front() == 0 && positions.back() == nHits - 1;
+        for (uint32_t k = 1; k < nFit; ++k)
+          increasing = increasing && positions[k] > positions[k - 1];
+        checks("sizes: the stride of the pixel-track fit, increasing, first and last hit", 0., "")
+            .require(increasing && positions == referenceStride(nHits, nFit), label);
+      }
+
+    // the configuration of the sizes: their bits, or a configuration error for an empty set, a size out of range or
+    // a size twice
+    auto configured = [](std::vector<uint32_t> const& sizes) {
+      return ::lst::configuredFitSizes(sizes, 3, 14, "test", "fitSizes");
+    };
+    auto isConfigurationError = [&](std::vector<uint32_t> const& sizes) {
+      try {
+        configured(sizes);
+      } catch (edm::Exception const& e) {
+        return e.categoryCode() == edm::errors::Configuration;
+      }
+      return false;
+    };
+    for (FitSet const& set : fitSets())
+      checks("configuration: the bits of a valid set", 0., "").require(configured(set.sizes) == set.bits, set.name);
+    checks("configuration: the bits of {3, 14}", 0., "")
+        .require(configured({14, 3}) == ((1u << 3) | (1u << 14)), "{14, 3}");
+    for (auto const& [label, sizes] : std::vector<std::pair<std::string, std::vector<uint32_t>>>{
+             {"empty", {}}, {"2", {2, 4}}, {"15", {4, 15}}, {"0", {0}}, {"4 twice", {4, 6, 4}}})
+      checks("configuration: an empty set, a size out of range or twice -> a configuration error", 0., "")
+          .require(isConfigurationError(sizes), label);
     return checks.report();
   }
 
@@ -775,7 +875,8 @@ int main() {
   const float bField = blfTestStates::bField();
   Builder builder;
   builder.bField = bField;
-  builder.settings = Settings{0.08f, -0.04f, 1.2f, 2e-4f, -1e-4f, 0.8f, bField, 0, 0, 3};
+  builder.settings =
+      Settings{0.08f, -0.04f, 1.2f, 2e-4f, -1e-4f, 0.8f, bField, 0, 0, 3, ::lstInputDevice::kDefaultFitSizeBits};
   buildCases(builder);
   std::vector<Case>& cases = builder.cases;
 
@@ -804,22 +905,28 @@ int main() {
     auto tracks = cms::alpakatools::make_device_buffer<TestTrack[]>(queue, nTracks);
     auto hits = cms::alpakatools::make_device_buffer<TestHit[]>(queue, nHits);
     auto outputs = cms::alpakatools::make_device_buffer<TestOutput[]>(queue, nTracks);
-    alpaka::memcpy(queue, tracks, tracksHost);
     alpaka::memcpy(queue, hits, hitsHost);
-    constexpr uint32_t kThreads = 64;
-    alpaka::exec<Acc1D>(
-        queue,
-        cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nTracks, kThreads), kThreads),
-        TrackFitKernel{},
-        tracks.data(),
-        hits.data(),
-        bField,
-        outputs.data(),
-        nTracks);
-    alpaka::memcpy(queue, outputsHost, outputs);
-    alpaka::wait(queue);
-    std::cout << EDM_STRINGIZE(ALPAKA_ACCELERATOR_NAMESPACE) " " << alpaka::getName(device) << "\n";
-    failed = evaluate(cases, outputsHost.data(), bField) || failed;
+    // every case with each set of allowed sizes, the default first
+    for (FitSet const& set : fitSets()) {
+      for (uint32_t t = 0; t < nTracks; ++t)
+        tracksHost[t].settings.fitSizes = set.bits;
+      alpaka::memcpy(queue, tracks, tracksHost);
+      constexpr uint32_t kThreads = 64;
+      alpaka::exec<Acc1D>(
+          queue,
+          cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nTracks, kThreads), kThreads),
+          TrackFitKernel{},
+          tracks.data(),
+          hits.data(),
+          bField,
+          outputs.data(),
+          nTracks);
+      alpaka::memcpy(queue, outputsHost, outputs);
+      alpaka::wait(queue);
+      std::cout << EDM_STRINGIZE(ALPAKA_ACCELERATOR_NAMESPACE) " " << alpaka::getName(device)
+                << ", allowed sizes: " << set.name << "\n";
+      failed = evaluate(cases, outputsHost.data(), bField, set) || failed;
+    }
   }
   std::cout << (failed ? "FAILED" : "passed") << "\n";
   return failed ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -12,7 +12,9 @@
 // test kernel on the same hits, and the states and pLS against them run on the gathered fit inputs (states with
 // identical bits, the closest approach within the tolerances of two compilations of it); the seed, pLS and hit
 // indices; the LST input and the seed-state product with every counter; events without pixel tracks, without OT
-// hits, and without any input; and the independence of every per-track result from the order of the tracks.
+// hits, and without any input; and the independence of every per-track result from the order of the tracks. The
+// event of every track runs with the default allowed sizes of the full fit and with fewer sizes (even only; odd only
+// with 3): the same checks with the size of each fit from its set, one list per allowed size.
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
 
@@ -72,7 +74,8 @@ namespace {
   using namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest;
 
   using ::lstInputDevice::Counters;
-  using ::lstInputDevice::kNumFitLists;
+  using ::lstInputDevice::kITFitList;
+  using ::lstInputDevice::kMaxFitLists;
   using ::lstInputDevice::Totals;
 
   template <typename T>
@@ -94,6 +97,8 @@ namespace {
     // the statuses of the full fit and of the inner-tracker-only fit, when they run
     SeedStateStatus expectedStatus = SeedStateStatus::kOk;
     SeedStateStatus expectedITStatus = SeedStateStatus::kOk;
+    // expectedStatus holds only when every hit is fitted; with fewer, the status is the per-track functions'
+    bool statusOfAllHits = false;
   };
 
   // the prompt helix from the tilted beam line at z = beamSpotZ + dz
@@ -236,17 +241,21 @@ namespace {
     {
       // A zigzag: the three hits that set the fit's charge (first, middle, last) bend one way by 1 um, the two others
       // lie 50 um on the other side; with 100 um errors and the 20 GeV multiple scattering, the fitted curvature has
-      // the opposite sign.
+      // the opposite sign. The whole track is rotated about the beam axis by an azimuth that is no multiple of 45
+      // degrees, so that no fitted quantity the test compares bit for bit is an exact cancellation (a coordinate that
+      // is exactly 0 in a symmetric position has a rounding residue that depends on the compilation of the fit).
       EventTrack track;
       track.label = "zigzag";
       track.expectedStatus = SeedStateStatus::kChargeMismatch;
+      track.statusOfAllHits = true;
       const double xs[5] = {3., 7., 11., 15., 19.}, ys[5] = {0., -50e-4, 1e-4, -50e-4, 0.};
+      const double rotation = 0.6;  // rad, about 34.4 degrees
       for (int i = 0; i < 5; ++i) {
         TestHit hit{};
-        hit.x = xs[i];
-        hit.y = ys[i];
+        hit.x = std::cos(rotation) * xs[i] - std::sin(rotation) * ys[i];
+        hit.y = std::sin(rotation) * xs[i] + std::cos(rotation) * ys[i];
         hit.z = 0.1 * xs[i];
-        const double azimuth = std::atan2(ys[i], xs[i]);
+        const double azimuth = std::atan2(hit.y, hit.x);
         const float axes[9] = {float(-std::sin(azimuth)),
                                float(std::cos(azimuth)),
                                0.f,
@@ -636,7 +645,8 @@ namespace {
 
     // the buffers of the producer, and its kernels in its order
     auto inputs = cms::alpakatools::make_device_buffer<::lstInputDevice::FitInput[]>(queue, nTracks);
-    auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue, kNumFitLists * nTracks);
+    const uint32_t nLists = ::lstInputDevice::numFitLists(settings.fitSizes);
+    auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue, nLists * nTracks);
     auto counters = cms::alpakatools::make_device_buffer<Counters>(queue);
     alpaka::memset(queue, counters, 0);
     auto candidates = cms::alpakatools::make_device_buffer<PixelSegmentCandidate[]>(queue, nTracks);
@@ -659,30 +669,15 @@ namespace {
                          lists.data(),
                          counters.data());
     const float bField = settings.bField;
-    input::fitTracks<3>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<4>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<5>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<6>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<7>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<8>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<9>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<10>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<11>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<12>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<13>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
-    input::fitTracks<14>(
-        queue, nTracks, inputs.data(), bField, lists.data(), counters.data(), states.data(), itStates.data());
+    input::fitAllTracks(queue,
+                        nTracks,
+                        inputs.data(),
+                        bField,
+                        settings.fitSizes,
+                        lists.data(),
+                        counters.data(),
+                        states.data(),
+                        itStates.data());
     input::makePixelSegments(queue, nTracks, settings, states.data(), candidates.data(), counters.data());
     auto refitStates = cms::alpakatools::make_device_buffer<FittedState[]>(queue, nTracks);
     auto refitITStates = cms::alpakatools::make_device_buffer<FittedState[]>(queue, nTracks);
@@ -759,7 +754,7 @@ namespace {
     out.refitStates = toHost<FittedState>(queue, refitStates, nTracks);
     out.refitITStates = toHost<FittedState>(queue, refitITStates, nTracks);
     out.refitCandidates = toHost<PixelSegmentCandidate>(queue, refitCandidates, nTracks);
-    out.lists = toHost<uint32_t>(queue, lists, kNumFitLists * nTracks);
+    out.lists = toHost<uint32_t>(queue, lists, nLists * nTracks);
     out.seedIndex = toHost<uint32_t>(queue, seedIndex, nTracks);
     out.segmentIndex = toHost<uint32_t>(queue, segmentIndex, nTracks);
     out.hitOffset = toHost<uint32_t>(queue, hitOffset, nTracks);
@@ -814,11 +809,12 @@ namespace {
     std::vector<uint32_t> itPositions;
   };
 
-  Expected expectation(EventTrack const& track, Settings const& settings) {
+  // with the allowed sizes of `set`, those of settings.fitSizes
+  Expected expectation(EventTrack const& track, Settings const& settings, FitSet const& set) {
     Expected e{};
     e.nHits = track.hits.size();
-    e.fitted = track.hasEdmTrack && fit::isFitted(e.nHits);
-    e.nFit = e.fitted ? std::min(e.nHits, kMaxFitHits) : 0;
+    e.fitted = track.hasEdmTrack && e.nHits <= kMaxTrackHits && expectedFitSize(set, e.nHits) > 0;
+    e.nFit = e.fitted ? expectedFitSize(set, e.nHits) : 0;
     e.lastIT = -1;
     for (uint32_t k = 0; k < e.nHits; ++k)
       if (!track.hits[k].isOT) {
@@ -973,6 +969,7 @@ namespace {
                 std::vector<TestOutput> const& reference,
                 PipelineOutput const& out,
                 Settings const& settings,
+                FitSet const& set,
                 Summary& summary) {
     const uint32_t nTracks = order.size();
     const uint32_t nOTHits = hits.otRows.size();
@@ -985,7 +982,9 @@ namespace {
     uint32_t nOk = 0, nSegments = 0, nSegmentHits = 0;
     std::vector<uint32_t> seedIndex(nTracks), segmentIndex(nTracks), hitOffset(nTracks);
     for (uint32_t t = 0; t < nTracks; ++t) {
-      expected.push_back(expectation(tracks[order[t]], settings));
+      expected.push_back(expectation(tracks[order[t]], settings, set));
+      if (tracks[order[t]].statusOfAllHits && expected.back().fitted && expected.back().nFit < expected.back().nHits)
+        expected.back().status = static_cast<SeedStateStatus>(reference[order[t]].state.status);
       Expected const& e = expected.back();
       counts.nNotFitted += !e.fitted;
       counts.nNonFinite += e.status == SeedStateStatus::kNonFinite;
@@ -1012,8 +1011,17 @@ namespace {
     }
 
     // ---- per track: gathering, lists, states, pLS
-    std::vector<std::vector<int>> inList(nTracks, std::vector<int>(kNumFitLists, 0));
-    for (uint32_t list = 0; list < kNumFitLists; ++list) {
+    // the list of the inner-tracker-only fits, then one list per allowed size, the smallest first
+    const uint32_t nLists = 1 + set.sizes.size();
+    auto listOf = [&](uint32_t nFit) {
+      return 1 + uint32_t(std::count_if(set.sizes.begin(), set.sizes.end(), [&](uint32_t s) { return s < nFit; }));
+    };
+    checks("lists: one per allowed size and the inner-tracker-only list", 0., "")
+        .require(::lstInputDevice::numFitLists(settings.fitSizes) == nLists && kITFitList == 0, event);
+    for (uint32_t list = nLists; list < kMaxFitLists; ++list)
+      checks("lists: none beyond", 0., "").require(out.counters.listSize[list] == 0, event);
+    std::vector<std::vector<int>> inList(nTracks, std::vector<int>(nLists, 0));
+    for (uint32_t list = 0; list < nLists; ++list) {
       const uint32_t size = out.counters.listSize[list];
       checks("lists: size at most the number of tracks", 0., "").require(size <= nTracks, event);
       for (uint32_t i = 0; i < size && i < nTracks; ++i) {
@@ -1035,10 +1043,10 @@ namespace {
       const std::string label = event + ": " + track.label;
 
       // lists: a fitted track in the list of its full fit only, and in the inner-tracker-only list iff it has that fit
-      bool lists = inList[t][0] == (e.itFit ? 1 : 0);
-      for (uint32_t list = 1; list < kNumFitLists; ++list)
-        lists = lists && inList[t][list] == (e.fitted && list == ::lstInputDevice::fitList(e.nFit) ? 1 : 0);
-      checks("lists: each fitted track once, in the list of min(nHits, 14); IT-only list iff 3 IT hits", 0., "")
+      bool lists = inList[t][kITFitList] == (e.itFit ? 1 : 0);
+      for (uint32_t list = 1; list < nLists; ++list)
+        lists = lists && inList[t][list] == (e.fitted && list == listOf(e.nFit) ? 1 : 0);
+      checks("lists: each fitted track once, in the list of its fit size; IT-only list iff 3 IT hits", 0., "")
           .require(lists, label);
 
       checks("states: full-fit status as expected", 0., "")
@@ -1124,7 +1132,7 @@ namespace {
           .require(sameState(itState, out.refitITStates[t]), label);
 
       // the states
-      checks("states: nFit = min(nHits, 14), stateHit = last hit", 0., "")
+      checks("states: nFit = the largest allowed size not above nHits, stateHit = last hit", 0., "")
           .require(state.nFit == e.nFit && state.stateHit == ::lst::encodeStateHitPixel(e.nHits - 1), label);
       checks("states: IT-only stateHit = last IT hit", 0., "")
           .require(itState.stateHit == (e.lastIT >= 0 ? ::lst::encodeStateHitPixel(e.lastIT) : ::lst::kInvalidU32Idx),
@@ -1363,6 +1371,7 @@ namespace {
   // the per-track results of two orders of the same tracks
   void compareOrders(Checks& checks,
                      Settings const& settings,
+                     FitSet const& set,
                      std::vector<EventTrack> const& tracks,
                      std::vector<uint32_t> const& orderA,
                      PipelineOutput const& a,
@@ -1375,7 +1384,7 @@ namespace {
     auto const segmentsB = b.lstInput->const_view().pixelSeeds();
     for (uint32_t ta = 0; ta < orderA.size(); ++ta) {
       const uint32_t c = orderA[ta], tb = positionB[c];
-      Expected const e = expectation(tracks[c], settings);
+      Expected const e = expectation(tracks[c], settings, set);
       bool identical = sameState(a.states[ta], b.states[tb]) && sameState(a.itStates[ta], b.itStates[tb]) &&
                        a.candidates[ta].pixelType == b.candidates[tb].pixelType;
       if (e.fitted) {
@@ -1411,7 +1420,8 @@ int main() {
   }
 
   const float bField = blfTestStates::bField();
-  const Settings settings{0.08f, -0.04f, 1.2f, 2e-4f, -1e-4f, 0.8f, bField, 0, 0, 3};
+  const Settings settings{
+      0.08f, -0.04f, 1.2f, 2e-4f, -1e-4f, 0.8f, bField, 0, 0, 3, ::lstInputDevice::kDefaultFitSizeBits};
   TrackBuilder builder{settings, bField, {}, {}};
   const std::vector<EventTrack> tracks = buildTracks(builder);
 
@@ -1449,36 +1459,58 @@ int main() {
 
   for (auto const& device : devices) {
     Queue queue(device);
-    std::cout << EDM_STRINGIZE(ALPAKA_ACCELERATOR_NAMESPACE) " " << alpaka::getName(device) << "\n";
-    Checks checks;
-    Summary summary;
-    const std::vector<TestOutput> reference = runReference(queue, hits, tracks, settings);
-    const PipelineOutput inOrder = runPipeline(queue, hits, tracks, order, settings);
-    evaluate(checks, "in order", hits, tracks, order, reference, inOrder, settings, summary);
-    const PipelineOutput inPermutedOrder = runPipeline(queue, hits, tracks, permuted, settings);
-    evaluate(checks, "permuted", hits, tracks, permuted, reference, inPermutedOrder, settings, summary);
-    compareOrders(checks, settings, tracks, order, inOrder, permuted, inPermutedOrder);
+    // every event with the default allowed sizes; the events of the tracks with each other set
+    for (FitSet const& set : fitSets()) {
+      std::cout << EDM_STRINGIZE(ALPAKA_ACCELERATOR_NAMESPACE) " " << alpaka::getName(device)
+                << ", allowed sizes: " << set.name << "\n";
+      Settings setSettings = settings;
+      setSettings.fitSizes = set.bits;
+      const std::string prefix = set.isDefault ? std::string() : set.name + ", ";
+      Checks checks;
+      Summary summary;
+      const std::vector<TestOutput> reference = runReference(queue, hits, tracks, setSettings);
+      const PipelineOutput inOrder = runPipeline(queue, hits, tracks, order, setSettings);
+      evaluate(checks, prefix + "in order", hits, tracks, order, reference, inOrder, setSettings, set, summary);
+      const PipelineOutput inPermutedOrder = runPipeline(queue, hits, tracks, permuted, setSettings);
+      evaluate(
+          checks, prefix + "permuted", hits, tracks, permuted, reference, inPermutedOrder, setSettings, set, summary);
+      compareOrders(checks, setSettings, set, tracks, order, inOrder, permuted, inPermutedOrder);
 
-    const PipelineOutput noTracks = runPipeline(queue, hits, tracks, {}, settings);
-    evaluate(checks, "no pixel tracks", hits, tracks, {}, reference, noTracks, settings, summary);
-    checkEmpty(checks, "no pixel tracks", noTracks, hits.otRows.size(), bField);
-    const std::vector<TestOutput> pixelReference = runReference(queue, pixelHits, pixelTracks, settings);
-    const PipelineOutput noOTHits = runPipeline(queue, pixelHits, pixelTracks, pixelOrder, settings);
-    evaluate(checks, "no OT hits", pixelHits, pixelTracks, pixelOrder, pixelReference, noOTHits, settings, summary);
-    const PipelineOutput nothing = runPipeline(queue, noHits, {}, {}, settings);
-    evaluate(checks, "no input", noHits, {}, {}, {}, nothing, settings, summary);
-    checkEmpty(checks, "no input", nothing, 0, bField);
+      const std::vector<TestOutput> pixelReference = runReference(queue, pixelHits, pixelTracks, setSettings);
+      const PipelineOutput noOTHits = runPipeline(queue, pixelHits, pixelTracks, pixelOrder, setSettings);
+      evaluate(checks,
+               prefix + "no OT hits",
+               pixelHits,
+               pixelTracks,
+               pixelOrder,
+               pixelReference,
+               noOTHits,
+               setSettings,
+               set,
+               summary);
+      if (set.isDefault) {
+        const PipelineOutput noTracks = runPipeline(queue, hits, tracks, {}, setSettings);
+        evaluate(checks, "no pixel tracks", hits, tracks, {}, reference, noTracks, setSettings, set, summary);
+        checkEmpty(checks, "no pixel tracks", noTracks, hits.otRows.size(), bField);
+        const PipelineOutput nothing = runPipeline(queue, noHits, {}, {}, setSettings);
+        evaluate(checks, "no input", noHits, {}, {}, {}, nothing, setSettings, set, summary);
+        checkEmpty(checks, "no input", nothing, 0, bField);
+      }
 
-    std::cout << "  over the events: " << summary.nTracks << " tracks, " << summary.nFitted << " fitted, "
-              << summary.nOk << " kOk full fits, " << summary.nITFits << " IT-only fits, " << summary.nSegments
-              << " pLS; closest approach failed for " << summary.nPCAFailures << " kOk fits ("
-              << summary.nPCAFailedSegments << " pLS)\n  list sizes in order (N = 3 to 14):";
-    for (uint32_t list = 0; list < kNumFitLists; ++list)
-      std::cout << " " << inOrder.counters.listSize[list];
-    std::cout << "\n";
-    for (auto const& label : summary.pcaFailures)
-      std::cout << "  closest approach failed: " << label << "\n";
-    failed = checks.report() || failed;
+      std::cout << "  over the events: " << summary.nTracks << " tracks, " << summary.nFitted << " fitted, "
+                << summary.nOk << " kOk full fits, " << summary.nITFits << " IT-only fits, " << summary.nSegments
+                << " pLS; closest approach failed for " << summary.nPCAFailures << " kOk fits ("
+                << summary.nPCAFailedSegments << " pLS)\n  list sizes in order (IT-only, then N =";
+      for (uint32_t size : set.sizes)
+        std::cout << " " << size;
+      std::cout << "):";
+      for (uint32_t list = 0; list < 1 + set.sizes.size(); ++list)
+        std::cout << " " << inOrder.counters.listSize[list];
+      std::cout << "\n";
+      for (auto const& label : summary.pcaFailures)
+        std::cout << "  closest approach failed: " << label << "\n";
+      failed = checks.report() || failed;
+    }
   }
   std::cout << (failed ? "FAILED" : "passed") << "\n";
   return failed ? EXIT_FAILURE : EXIT_SUCCESS;

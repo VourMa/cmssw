@@ -23,6 +23,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // produceTCSeedStates: also compute the Broken Line Fit seed state of every track candidate (ignored in the
     // standalone build, which does not compute them). It requires an LST input filled on the device: the fit reads
     // hits.cov, the field scalar B and the hitsIT positions and covariances, which lst::prepareInput leaves unfilled.
+    // tcFitSizes: the numbers of hits that fit may use, one bit per number (lst::fitSizeBit), each from 5 to 14;
+    // used only with produceTCSeedStates.
     void run(Queue& queue,
              bool verbose,
              const float ptCut,
@@ -31,7 +33,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              LSTInputDeviceCollection const* lstInputDC,
              bool no_pls_dupclean,
              bool tc_pls_triplets,
-             bool produceTCSeedStates = false);
+             bool produceTCSeedStates,
+             uint32_t tcFitSizes);
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> getTrackCandidates() {
       return std::move(trackCandidatesBaseDC_);
     }

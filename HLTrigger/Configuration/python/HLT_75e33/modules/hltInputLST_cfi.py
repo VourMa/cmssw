@@ -3,6 +3,7 @@ import FWCore.ParameterSet.Config as cms
 hltInputLST = cms.EDProducer('LSTInputDeviceProducer@alpaka',
     ptCut = cms.double(0.8),
     maxITHitsToDropOTHitsPurePLS = cms.int32(3),
+    fitSizes = cms.vuint32(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
     pixelTracksSoA = cms.InputTag('hltPhase2PixelTrackTorchHighPuritySelector'),
     pixelTracks = cms.InputTag('hltPhase2PixelTracks'),
     pixelRecHitsSoA = cms.InputTag('hltPhase2SiPixelRecHitsSoA'),

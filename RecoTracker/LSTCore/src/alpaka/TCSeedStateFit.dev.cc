@@ -19,13 +19,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
   namespace {
 
-    // one thread per track candidate: prepareCandidate, then its entry in the list of its fit size or the counter of
-    // why it is not fitted
+    // one thread per track candidate: prepareCandidate with the allowed fit sizes fitSizes, then its entry in the list
+    // of its fit size or the counter of why it is not fitted
     struct PrepareFitsKernel {
       ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                     ::lst::LSTInputConstView input,
                                     ::lst::TrackCandidatesBaseConst candidates,
                                     uint32_t nTCs,
+                                    uint32_t fitSizes,
                                     FitInput* inputs,
                                     ::lst::FittedState* states,
                                     uint32_t* lists,
@@ -37,6 +38,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
           const Preparation preparation = prepareCandidate(inputHits,
                                                            candidates.hitIndices()[candidate],
                                                            candidates.trackCandidateType()[candidate],
+                                                           fitSizes,
                                                            collected,
                                                            selection,
                                                            inputs[candidate],
@@ -46,7 +48,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
           } else if (preparation == Preparation::kTooFewHits) {
             alpaka::atomicAdd(acc, &counters->nTooFewHits, 1u, alpaka::hierarchy::Blocks{});
           } else {
-            const uint32_t list = fitList(selection.nFit);
+            const uint32_t list = fitList(selection.nFit, fitSizes);
             lists[list * nTCs + alpaka::atomicAdd(acc, &counters->listSize[list], 1u, alpaka::hierarchy::Blocks{})] =
                 candidate;
           }
@@ -101,13 +103,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
       }
     };
 
+    // the fits of N hits, if N is an allowed size
+    template <uint32_t N>
+    void fitIfAllowed(
+        Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, Scratch const& scratch, uint32_t fitSizes) {
+      if (fitSizes & ::lst::fitSizeBit(N))
+        fitCandidates<N>(queue, hits, nTCs, fitList(N, fitSizes), scratch);
+    }
+
   }  // namespace
 
   void prepareFits(Queue& queue,
                    ::lst::LSTInputConstView input,
                    ::lst::TrackCandidatesBaseConst candidates,
                    uint32_t nTCs,
-                   Scratch const& scratch) {
+                   Scratch const& scratch,
+                   uint32_t fitSizes) {
     if (nTCs == 0)
       return;
     // one track candidate per thread, with its collected hits in local memory
@@ -118,6 +129,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                         input,
                         candidates,
                         nTCs,
+                        fitSizes,
                         scratch.inputs,
                         scratch.states,
                         scratch.lists,
@@ -149,17 +161,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      ::lst::TrackCandidatesBaseConst candidates,
                      uint32_t nTCs,
                      ::lst::TCSeedStatesView seedStates,
-                     Scratch const& scratch) {
+                     Scratch const& scratch,
+                     uint32_t fitSizes) {
     auto counters = cms::alpakatools::make_device_view(queue, *scratch.counters);
     alpaka::memset(queue, counters, 0);
-    prepareFits(queue, input, candidates, nTCs, scratch);
-    fitCandidates<14>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<12>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<10>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<8>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<6>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<5>(queue, input.hits(), nTCs, scratch);
-    static_assert(kNumFitSizes == 6 && kMaxFitHits == 14 && kMinFitHits == 5,
+    prepareFits(queue, input, candidates, nTCs, scratch, fitSizes);
+    // the kernels of the allowed sizes only, the largest first
+    fitIfAllowed<14>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<13>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<12>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<11>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<10>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<9>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<8>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<7>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<6>(queue, input.hits(), nTCs, scratch, fitSizes);
+    fitIfAllowed<5>(queue, input.hits(), nTCs, scratch, fitSizes);
+    static_assert(kNumFitSizes == 10 && kMaxFitHits == 14 && kMinFitHits == 5,
                   "one fitCandidates call and one compilation unit per fit size");
     fillSeedStates(queue, input.hits(), candidates, nTCs, seedStates, scratch);
   }

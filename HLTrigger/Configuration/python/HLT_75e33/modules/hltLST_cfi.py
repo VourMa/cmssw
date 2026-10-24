@@ -7,6 +7,7 @@ hltLST = cms.EDProducer('LSTProducer@alpaka',
     nopLSDupClean = cms.bool(True),
     tcpLSTriplets = cms.bool(True),
     produceTCSeedStates = cms.bool(True),
+    tcFitSizes = cms.vuint32(5, 6, 8, 10, 12, 14),
     mightGet = cms.optional.untracked.vstring,
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')

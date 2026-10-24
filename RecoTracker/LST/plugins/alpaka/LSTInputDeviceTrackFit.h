@@ -27,7 +27,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
   using ::lstInputDevice::kITFitHits;
   using ::lstInputDevice::kMaxFitHits;
   using ::lstInputDevice::kMaxTrackHits;
-  using ::lstInputDevice::kMinFitHits;
 
   using ::ALPAKA_ACCELERATOR_NAMESPACE::lst::checkState;
   using ::ALPAKA_ACCELERATOR_NAMESPACE::lst::fitState;
@@ -58,14 +57,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     frame.toGlobal(varX, 0.f, varY, cov);
   }
 
-  // whether a pixel track of nHits hits is fitted
-  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr bool isFitted(uint32_t nHits) {
-    return nHits >= kMinFitHits && nHits <= kMaxTrackHits;
+  // the number of hits of the full fit of a track of nHits hits with the allowed sizes fitSizes: the largest allowed
+  // size not above nHits, 0 below the smallest one
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t nFitHits(uint32_t nHits, uint32_t fitSizes) {
+    return ::lst::largestFitSize(fitSizes, nHits < kMaxFitHits ? nHits : kMaxFitHits);
   }
 
-  // the number of hits of the full fit of a track of nHits hits
-  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t nFitHits(uint32_t nHits) {
-    return nHits < kMaxFitHits ? nHits : kMaxFitHits;
+  // whether a pixel track of nHits hits is fitted with the allowed sizes fitSizes
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr bool isFitted(uint32_t nHits, uint32_t fitSizes) {
+    return nHits <= kMaxTrackHits && nFitHits(nHits, fitSizes) > 0;
   }
 
   // The positions in a track of nHits hits of its nFit fitted hits, inside out, as the pixel-track fit takes them
@@ -81,8 +81,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     }
   }
 
-  // The fits of a pixel track of nHits hits:
-  // - the hits of the full fit (fitHitPositions) put into input.hits;
+  // The fits of a pixel track of nHits hits, fitted (isFitted) with the allowed sizes fitSizes:
+  // - the hits of the full fit (nFitHits of them, at fitHitPositions) put into input.hits;
   // - for an inner-tracker-only candidate with kITFitHits inner-tracker hits, hits are put into input.itHits;
   // A track is an inner-tracker-only candidate when, as LSTOutputConverter decides the rebuild of a pLS seed
   // without its OT hits, its last hit is in the outer tracker and it has at most maxITHitsToDropOTHits
@@ -90,12 +90,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
   template <typename Hits>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE TrackPreparation prepareTrack(Hits const& hits,
                                                                uint32_t nHits,
+                                                               uint32_t fitSizes,
                                                                uint32_t maxITHitsToDropOTHits,
                                                                FitInput& input,
                                                                PixelSegmentCandidate& candidate,
                                                                FittedState& state,
                                                                FittedState& itState) {
-    TrackPreparation result{nFitHits(nHits), 0, false, false};
+    TrackPreparation result{nFitHits(nHits, fitSizes), 0, false, false};
     uint32_t positions[kMaxFitHits];
     fitHitPositions(nHits, result.nFit, positions);
 

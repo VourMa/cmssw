@@ -36,6 +36,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
   using ::lstInputDevice::FittedState;
   using ::lstInputDevice::kITFitHits;
   using ::lstInputDevice::kMaxFitHits;
+  using ::lstInputDevice::kMaxTrackHits;
   using ::lstInputDevice::PixelSegmentCandidate;
   using ::lstInputDevice::Settings;
 
@@ -65,6 +66,43 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
   constexpr double kPLSPosition = 1e-4;  // cm, dxy and dz
   constexpr double kPLSMomentum = 5e-6;  // relative
   constexpr double kPLSError = 1e-3;     // relative, ptErr and etaErr
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The sets of allowed sizes of the full fit
+
+  // a set of allowed sizes as the producer's configuration gives it, and its bits
+  struct FitSet {
+    std::string name;
+    std::vector<uint32_t> sizes;
+    uint32_t bits;
+    bool isDefault;
+  };
+
+  inline FitSet makeFitSet(std::string const& name, std::vector<uint32_t> const& sizes) {
+    const std::vector<uint32_t> defaults(::lstInputDevice::kDefaultFitSizes.begin(),
+                                         ::lstInputDevice::kDefaultFitSizes.end());
+    return FitSet{name, sizes, ::lst::fitSizeBits(sizes), sizes == defaults};
+  }
+
+  // the default sizes (every size from 4), and fewer kernels: the even sizes, and the odd sizes with 3, so that a
+  // track of 4 hits is fitted with 3 of them
+  inline std::vector<FitSet> fitSets() {
+    return {makeFitSet("default", {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}),
+            makeFitSet("even sizes", {4, 6, 8, 10, 12, 14}),
+            makeFitSet("odd sizes", {3, 5, 7, 9, 11, 13})};
+  }
+
+  // the size of the full fit of a track of nHits hits: the largest size of the set not above nHits, 0 if none
+  inline uint32_t expectedFitSize(FitSet const& set, uint32_t nHits) {
+    uint32_t size = 0;
+    for (uint32_t s : set.sizes)
+      if (s <= nHits && s > size)
+        size = s;
+    return size;
+  }
+
+  // the largest size of the set
+  inline uint32_t largestSize(FitSet const& set) { return *std::max_element(set.sizes.begin(), set.sizes.end()); }
 
   // ---------------------------------------------------------------------------------------------------------------
   // Test inputs and outputs, plain types shared by the host and the device
@@ -120,6 +158,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
   template <typename TAcc>
   ALPAKA_FN_ACC void fitFull(TAcc const& acc, uint32_t nFit, FitHit const* hits, float bField, FittedState& state) {
     switch (nFit) {
+      case 3:
+        fit::fitState<3>(acc, hits, bField, state);
+        break;
       case 4:
         fit::fitState<4>(acc, hits, bField, state);
         break;
@@ -158,7 +199,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
     }
   }
 
-  // the producer's per-track sequence: prepare, full fit, inner-tracker-only fit, pLS of a state of status kOk
+  // the producer's per-track sequence with the allowed sizes of the track's settings: prepare, full fit,
+  // inner-tracker-only fit, pLS of a state of status kOk
   struct TrackFitKernel {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                   TestTrack const* tracks,
@@ -172,13 +214,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
         out.prepared = out.itCandidate = out.itFit = 0;
         out.nFit = out.nITHits = 0;
         out.candidate.pixelType = ::lst::PixelType::kInvalid;
-        if (!track.hasEdmTrack || !fit::isFitted(track.nHits)) {
+        if (!track.hasEdmTrack || !fit::isFitted(track.nHits, track.settings.fitSizes)) {
           fit::setUnfit(out.state, ::lst::kInvalidU32Idx);
           fit::setUnfit(out.itState, ::lst::kInvalidU32Idx);
           continue;
         }
         const fit::TrackPreparation preparation = fit::prepareTrack(TestTrackHits{hits + track.firstHit},
                                                                     track.nHits,
+                                                                    track.settings.fitSizes,
                                                                     track.settings.maxITHitsToDropOTHits,
                                                                     out.input,
                                                                     out.candidate,

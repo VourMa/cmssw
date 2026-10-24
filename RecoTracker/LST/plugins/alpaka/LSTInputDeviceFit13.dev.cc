@@ -7,9 +7,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                               uint32_t nTracks,
                               FitInput const* inputs,
                               float bField,
+                              uint32_t list,
                               uint32_t const* lists,
                               Counters* counters,
-                              FittedState* states,
-                              FittedState* itStates);
+                              FittedState* states);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice

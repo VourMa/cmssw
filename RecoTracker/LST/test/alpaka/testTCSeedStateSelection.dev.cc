@@ -3,7 +3,9 @@
 // fitted, and on which hit the state sits. Run in a kernel on every device of the backend on a synthetic LST input and
 // synthetic candidates: hand-built cases against their expected hits, then random candidates against the properties
 // every selection must have. The hits-block rows behind the pixel slots hold junk, so that reading them would change
-// the order and the fit inputs. Every check is exact: the selection only moves and compares values.
+// the order and the fit inputs. Every check is exact: the selection only moves and compares values. Every event runs
+// with the default allowed fit sizes, with every size, and with sizes that drop up to two surplus hits; the default
+// also against the choice of the fitted hits before the sizes were configurable.
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
 
@@ -14,8 +16,10 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <alpaka/alpaka.hpp>
@@ -44,6 +48,7 @@ namespace {
   using tcSeedStateTest::Candidate;
   using tcSeedStateTest::Event;
   using tcSeedStateTest::expectedStateHit;
+  using tcSeedStateTest::expectedTCFitSize;
   using tcSeedStateTest::isPixel;
   using tcSeedStateTest::kEmpty;
   using tcSeedStateTest::kLayers;
@@ -54,6 +59,8 @@ namespace {
   using tcSeedStateTest::Ref;
   using tcSeedStateTest::Row;
   using tcSeedStateTest::sameBits;
+  using tcSeedStateTest::TCFitSet;
+  using tcSeedStateTest::tcFitSets;
 
   // ---------------------------------------------------------------------------------------------------------------
   // The synthetic event
@@ -136,19 +143,99 @@ namespace {
                                   ::lst::LSTInputConstView input,
                                   ::lst::TrackCandidatesBaseConst candidates,
                                   uint32_t nCandidates,
+                                  uint32_t fitSizes,
                                   Output* outputs) const {
       const tc::InputHits hits{input.hits(), input.hitsIT(), input.pixelSeeds(), input.hits().nHitsOT()};
       for (uint32_t i : cms::alpakatools::uniform_elements(acc, nCandidates)) {
         Output& out = outputs[i];
         const LSTObjType type = candidates.trackCandidateType()[i];
         out.preparation = static_cast<uint8_t>(tc::prepareCandidate(
-            hits, candidates.hitIndices()[i], type, out.collected, out.selection, out.fitInput, out.state));
+            hits, candidates.hitIndices()[i], type, fitSizes, out.collected, out.selection, out.fitInput, out.state));
         out.rowPixelSeedIndex = tc::rowPixelSeedIndex(type, candidates.pixelSeedIndex()[i]);
       }
     }
   };
 
-  std::vector<Output> run(Queue& queue, Event const& event) {
+  // The choice of the fitted hits before the allowed sizes were configurable, the reference of the default sizes:
+  // the sizes 14, 12, 10, 8, 6 and 5; one hit more than a size: the hit at the smallest transverse separation from the
+  // previous hit dropped, never a pixel hit nor the outermost hit, else the stride; more: 14 hits by the stride.
+  ALPAKA_FN_HOST_ACC constexpr uint32_t legacyFitSize(uint32_t nSelected) {
+    if (nSelected >= 14)
+      return 14;
+    if (nSelected >= 12)
+      return 12;
+    if (nSelected >= 10)
+      return 10;
+    if (nSelected >= 8)
+      return 8;
+    if (nSelected >= 6)
+      return 6;
+    if (nSelected >= 5)
+      return 5;
+    return 0;
+  }
+
+  ALPAKA_FN_ACC void legacyChooseFitHits(tc::InputHits const& input,
+                                         tc::Collected const& collected,
+                                         tc::Selection& selection) {
+    const uint32_t n = collected.n;
+    const uint32_t nFit = legacyFitSize(n);
+    selection.nCollected = n;
+    selection.nFit = nFit;
+    if (nFit == 0)
+      return;
+    if (n == nFit) {
+      for (uint32_t i = 0; i < n; ++i)
+        selection.hits[i] = collected.hits[i];
+      return;
+    }
+    if (n == nFit + 1) {
+      int drop = -1;
+      float smallest = std::numeric_limits<float>::max();
+      for (uint32_t i = 1; i + 1 < n; ++i) {
+        if (input.isPixel(collected.hits[i]))
+          continue;
+        const float dx = collected.x[i] - collected.x[i - 1], dy = collected.y[i] - collected.y[i - 1];
+        const float separation2 = dx * dx + dy * dy;
+        if (separation2 < smallest) {
+          smallest = separation2;
+          drop = static_cast<int>(i);
+        }
+      }
+      if (drop >= 0) {
+        for (uint32_t i = 0; i < nFit; ++i)
+          selection.hits[i] = collected.hits[i < static_cast<uint32_t>(drop) ? i : i + 1];
+        return;
+      }
+    }
+    tc::strideKeepingPixels(input, collected.hits, n, nFit, selection.hits);
+  }
+
+  // the selection of each candidate other than a pLS, by legacyChooseFitHits
+  struct LegacySelectionKernel {
+    ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  ::lst::LSTInputConstView input,
+                                  ::lst::TrackCandidatesBaseConst candidates,
+                                  uint32_t nCandidates,
+                                  tc::Selection* selections) const {
+      const tc::InputHits hits{input.hits(), input.hitsIT(), input.pixelSeeds(), input.hits().nHitsOT()};
+      for (uint32_t i : cms::alpakatools::uniform_elements(acc, nCandidates)) {
+        const LSTObjType type = candidates.trackCandidateType()[i];
+        selections[i].nCollected = 0;
+        selections[i].nFit = 0;
+        if (type == LSTObjType::pLS)
+          continue;
+        tc::Collected collected;
+        tc::collectHits(hits, candidates.hitIndices()[i], tc::usesPixelSlots(type), collected);
+        tc::sortInsideOut(collected);
+        legacyChooseFitHits(hits, collected, selections[i]);
+      }
+    }
+  };
+
+  // the selection kernel on the event with the allowed sizes fitSizes (T = Output), or the legacy one (T = Selection)
+  template <typename T>
+  std::vector<T> run(Queue& queue, Event const& event, uint32_t fitSizes) {
     const uint32_t nOT = event.nOT(), nIT = event.it.size(), nPLS = event.pixelTracks.size();
     const uint32_t nCandidates = event.candidates.size();
     std::vector<uint32_t> order(nCandidates);
@@ -161,20 +248,31 @@ namespace {
     alpaka::memcpy(queue, inputDevice.buffer(), inputHost.buffer());
     ALPAKA_ACCELERATOR_NAMESPACE::lst::TrackCandidatesBaseDeviceCollection candidatesDevice(queue, nCandidates);
     alpaka::memcpy(queue, candidatesDevice.buffer(), candidatesHost.buffer());
-    auto outputs = cms::alpakatools::make_device_buffer<Output[]>(queue, nCandidates);
+    auto outputs = cms::alpakatools::make_device_buffer<T[]>(queue, nCandidates);
     constexpr uint32_t kThreads = 32;
-    alpaka::exec<Acc1D>(
-        queue,
-        cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nCandidates, kThreads), kThreads),
-        SelectionKernel{},
-        inputDevice.const_view(),
-        candidatesDevice.const_view(),
-        nCandidates,
-        outputs.data());
-    auto outputsHost = cms::alpakatools::make_host_buffer<Output[]>(queue, nCandidates);
+    auto const workDiv =
+        cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nCandidates, kThreads), kThreads);
+    if constexpr (std::is_same_v<T, Output>)
+      alpaka::exec<Acc1D>(queue,
+                          workDiv,
+                          SelectionKernel{},
+                          inputDevice.const_view(),
+                          candidatesDevice.const_view(),
+                          nCandidates,
+                          fitSizes,
+                          outputs.data());
+    else
+      alpaka::exec<Acc1D>(queue,
+                          workDiv,
+                          LegacySelectionKernel{},
+                          inputDevice.const_view(),
+                          candidatesDevice.const_view(),
+                          nCandidates,
+                          outputs.data());
+    auto outputsHost = cms::alpakatools::make_host_buffer<T[]>(queue, nCandidates);
     alpaka::memcpy(queue, outputsHost, outputs);
     alpaka::wait(queue);
-    return std::vector<Output>(outputsHost.data(), outputsHost.data() + nCandidates);
+    return std::vector<T>(outputsHost.data(), outputsHost.data() + nCandidates);
   }
 
   // the squared 3D distance from the origin, by which the selection orders the hits
@@ -204,12 +302,13 @@ namespace {
     return text;
   }
 
-  // The properties of every output: the collected hits ordered inside out, no OT hit twice; the fit size of their
-  // count; the fitted hits a subset in the same order, with every pixel hit and the outermost hit last; the fit inputs
-  // the values of the rows they come from (hitsIT for a pLS slot, never the junk of its hits row); the state unfit with
-  // the hit of the last fitted hit; the pixelSeedIndex of the row.
-  void checkProperties(Checks& checks, Event const& event, Candidate const& candidate, Output const& out) {
-    const std::string& label = candidate.label;
+  // The properties of every output with the allowed sizes of `set`: the collected hits ordered inside out, no OT hit
+  // twice; the fit size of their count; the fitted hits a subset in the same order, with every pixel hit and the
+  // outermost hit last; the fit inputs the values of the rows they come from (hitsIT for a pLS slot, never the junk of
+  // its hits row); the state unfit with the hit of the last fitted hit; the pixelSeedIndex of the row.
+  void checkProperties(
+      Checks& checks, TCFitSet const& set, Event const& event, Candidate const& candidate, Output const& out) {
+    const std::string label = set.isDefault ? candidate.label : set.name + ": " + candidate.label;
     auto const& unfit = out.state.row;
     bool allNaN = std::isnan(unfit.x) && std::isnan(unfit.y) && std::isnan(unfit.z) && std::isnan(unfit.phi) &&
                   std::isnan(unfit.cotTheta) && std::isnan(unfit.kappa);
@@ -248,8 +347,8 @@ namespace {
     }
     checks.require(ordered, "the collected hits are ordered inside out", label);
     checks.require(distinct, "no hit and no OT hit is collected twice", label);
-    checks.require(selection.nCollected == collected.n && selection.nFit == tc::fitSize(collected.n),
-                   "the fit size of the collected hits",
+    checks.require(selection.nCollected == collected.n && selection.nFit == expectedTCFitSize(set, collected.n),
+                   "the fit size of the collected hits: the largest allowed size not above their number",
                    label);
     if (selection.nFit == 0) {
       checks.require(out.preparation == static_cast<uint8_t>(tc::Preparation::kTooFewHits) &&
@@ -291,7 +390,26 @@ namespace {
                    label);
   }
 
-  // a hand-built case and what it must give
+  // An output with the sizes of a set other than the default against the output with the default sizes: the same
+  // collected hits; as many fitted hits, the same hits; with every size, every collected hit fitted up to 14.
+  void compareWithDefault(
+      Checks& checks, TCFitSet const& set, std::string const& label, Output const& out, Output const& reference) {
+    checks.require(out.collected.n == reference.collected.n &&
+                       std::equal(out.collected.hits, out.collected.hits + out.collected.n, reference.collected.hits),
+                   "the collected hits as with the default sizes",
+                   label);
+    if (out.selection.nFit == reference.selection.nFit)
+      checks.require(std::equal(out.selection.hits, out.selection.hits + out.selection.nFit, reference.selection.hits),
+                     "as many fitted hits as with the default sizes: the same hits",
+                     label);
+    if (set.name == "every size" && out.collected.n >= 5 && out.collected.n <= 14)
+      checks.require(out.selection.nFit == out.collected.n &&
+                         std::equal(out.selection.hits, out.selection.hits + out.selection.nFit, out.collected.hits),
+                     "every size: every collected hit fitted, up to 14",
+                     label);
+  }
+
+  // a hand-built case and what it must give with the default sizes
   struct Expectation {
     tc::Preparation preparation;
     uint32_t nCollected;
@@ -299,6 +417,8 @@ namespace {
     uint32_t stateHit;      // encoded
     std::vector<Ref> kept;  // hits that must be collected
     std::vector<Ref> lost;  // hits that must not be collected
+    // the fitted hits with the sizes of other sets, by set name, the state on the last of them
+    std::map<std::string, std::vector<Ref>> fitBySet = {};
   };
 
   void checkExpectation(
@@ -415,6 +535,10 @@ namespace {
       candidate.pixelSeedIndex = ::lst::kInvalidU32Idx;
       const auto hits = hitsOf(modules, 2, last);
       expect({tc::Preparation::kFit, uint32_t(hits.size()), hits, otHit(hits.back()), {}, pixelHitsOf(event, ignored)});
+      // 12 hits fitted with 10: two hits dropped, the outer hit of the innermost module (0.10 cm from its inner hit),
+      // then that of the next one (0.12 cm)
+      if (last == 7)
+        cases.expectations.back().fitBySet["sizes 7, 10, 13"] = without(without(hits, 3), 1);
     }
     {
       const auto modules = addLayers(event, 2, 5);
@@ -423,6 +547,7 @@ namespace {
         setModule(candidate, slot, modules[slot]);
       const auto hits = hitsOf(modules, 2, 5);
       expect({tc::Preparation::kFit, 8, hits, otHit(hits.back()), {}, {}});
+      cases.expectations.back().fitBySet["sizes 7, 10, 13"] = without(hits, 1);
     }
     {
       // an empty slot between the filled ones
@@ -463,6 +588,8 @@ namespace {
         setModule(candidate, slot, modules[slot], true);
       const auto hits = join(pixelHitsOf(event, pixel), hitsOf(modules, 2, 6));
       expect({tc::Preparation::kFit, 14, hits, otHit(hits.back()), {}, {}});
+      // one more than the largest size 13: the outer hit of the innermost module dropped, never a pixel hit
+      cases.expectations.back().fitBySet["sizes 7, 10, 13"] = without(hits, 5);
     }
     {
       // 4 pixel and 14 OT hits: the pixel hits and 10 OT hits by the rounded stride 14 / 10 from the first, the
@@ -660,6 +787,14 @@ namespace {
               otHit(modules[6].outer),
               {},
               {}});
+      // two hits too many: the closest pair outermost still kept, the outer hits of modules 2 and 4 dropped
+      cases.expectations.back().fitBySet["sizes 7, 10, 13"] = {modules[2].inner,
+                                                               modules[3].inner,
+                                                               modules[4].inner,
+                                                               modules[5].inner,
+                                                               modules[5].outer,
+                                                               modules[6].inner,
+                                                               modules[6].outer};
     }
 
     // the smallest sizes, and 13 and 15 hits
@@ -830,31 +965,100 @@ int main() {
   const Cases cases = buildCases();
   const tcSeedStateTest::Event randomEvent = buildRandom(400, 1234);
   bool failed = false;
+  {
+    Checks checks;
+    checks.require(tcFitSets().front().isDefault && tcFitSets().front().bits == tc::kDefaultFitSizeBits,
+                   "the default set: the sizes of the fit's default",
+                   "");
+    for (uint32_t n = 0; n <= 40; ++n)
+      for (TCFitSet const& set : tcFitSets())
+        checks.require(tc::fitSize(n, set.bits) == expectedTCFitSize(set, n) &&
+                           (!set.isDefault || tc::fitSize(n, set.bits) == legacyFitSize(n)),
+                       "fitSize: the largest allowed size not above n (the default: as before the sets)",
+                       set.name + ", n " + std::to_string(n));
+    std::cout << "host functions: " << checks.count - checks.failures << " of " << checks.count << " checks passed\n";
+    failed = checks.failures > 0;
+  }
   for (auto const& device : devices) {
     Queue queue(device);
     std::cout << EDM_STRINGIZE(ALPAKA_ACCELERATOR_NAMESPACE) " " << alpaka::getName(device) << "\n";
-    Checks checks;
-    const std::vector<Output> outputs = run(queue, cases.event);
-    for (std::size_t i = 0; i < outputs.size(); ++i) {
-      checkProperties(checks, cases.event, cases.event.candidates[i], outputs[i]);
-      checkExpectation(checks, cases.event, cases.event.candidates[i], outputs[i], cases.expectations[i]);
+    // the default sizes first: the hand-built expectations, and the choice before the sizes were configurable
+    std::vector<Output> defaultOutputs, defaultRandomOutputs;
+    for (TCFitSet const& set : tcFitSets()) {
+      std::cout << "  allowed sizes: " << set.name << "\n";
+      Checks checks;
+      const std::vector<Output> outputs = run<Output>(queue, cases.event, set.bits);
+      for (std::size_t i = 0; i < outputs.size(); ++i) {
+        Candidate const& candidate = cases.event.candidates[i];
+        Expectation const& expectation = cases.expectations[i];
+        checkProperties(checks, set, cases.event, candidate, outputs[i]);
+        if (set.isDefault) {
+          checkExpectation(checks, cases.event, candidate, outputs[i], expectation);
+          continue;
+        }
+        const std::string label = set.name + ": " + candidate.label;
+        Output const& out = outputs[i];
+        compareWithDefault(checks, set, label, out, defaultOutputs[i]);
+        auto const found = expectation.fitBySet.find(set.name);
+        if (found != expectation.fitBySet.end()) {
+          std::vector<uint32_t> fit;
+          for (Ref ref : found->second)
+            fit.push_back(cases.event.index(ref));
+          checks.require(out.selection.nFit == fit.size() && std::equal(fit.begin(), fit.end(), out.selection.hits),
+                         "fitted " + describe(cases.event, out.selection.hits, out.selection.nFit) + ", expected " +
+                             describe(cases.event, fit.data(), fit.size()),
+                         label);
+          checks.require(out.state.stateHit == expectedStateHit(cases.event, fit.back()),
+                         "the state hit is the last expected fitted hit",
+                         label);
+        }
+      }
+      std::cout << "    " << outputs.size() << " hand-built candidates: " << checks.count - checks.failures << " of "
+                << checks.count << " checks passed\n";
+      Checks randomChecks;
+      const std::vector<Output> randomOutputs = run<Output>(queue, randomEvent, set.bits);
+      int counts[16] = {};
+      for (std::size_t i = 0; i < randomOutputs.size(); ++i) {
+        checkProperties(randomChecks, set, randomEvent, randomEvent.candidates[i], randomOutputs[i]);
+        if (!set.isDefault)
+          compareWithDefault(randomChecks,
+                             set,
+                             set.name + ": " + randomEvent.candidates[i].label,
+                             randomOutputs[i],
+                             defaultRandomOutputs[i]);
+        ++counts[std::min(randomOutputs[i].selection.nFit, 15u)];
+      }
+      std::cout << "    " << randomOutputs.size()
+                << " random candidates: " << randomChecks.count - randomChecks.failures << " of " << randomChecks.count
+                << " checks passed; fit sizes:";
+      for (int n = 0; n < 16; ++n)
+        if (counts[n] > 0)
+          std::cout << " " << n << ":" << counts[n];
+      std::cout << "\n";
+      if (set.isDefault) {
+        // the default sizes give the selection of the choice before the sizes were configurable, hit for hit
+        Checks legacyChecks;
+        for (auto const& [event, selected] :
+             {std::pair{&cases.event, &outputs}, std::pair{&randomEvent, &randomOutputs}}) {
+          const std::vector<tc::Selection> legacy = run<tc::Selection>(queue, *event, set.bits);
+          for (std::size_t i = 0; i < legacy.size(); ++i) {
+            if (event->candidates[i].type == LSTObjType::pLS)
+              continue;
+            tc::Selection const& now = (*selected)[i].selection;
+            legacyChecks.require(now.nCollected == legacy[i].nCollected && now.nFit == legacy[i].nFit &&
+                                     std::equal(now.hits, now.hits + now.nFit, legacy[i].hits),
+                                 "default sizes: the fitted hits of the choice before the sizes were configurable",
+                                 event->candidates[i].label);
+          }
+        }
+        std::cout << "    against the choice before the sizes were configurable: "
+                  << legacyChecks.count - legacyChecks.failures << " of " << legacyChecks.count << " checks passed\n";
+        failed = failed || legacyChecks.failures > 0;
+        defaultOutputs = outputs;
+        defaultRandomOutputs = randomOutputs;
+      }
+      failed = failed || checks.failures > 0 || randomChecks.failures > 0;
     }
-    std::cout << "  " << outputs.size() << " hand-built candidates: " << checks.count - checks.failures << " of "
-              << checks.count << " checks passed\n";
-    Checks randomChecks;
-    const std::vector<Output> randomOutputs = run(queue, randomEvent);
-    int counts[16] = {};
-    for (std::size_t i = 0; i < randomOutputs.size(); ++i) {
-      checkProperties(randomChecks, randomEvent, randomEvent.candidates[i], randomOutputs[i]);
-      ++counts[std::min(randomOutputs[i].selection.nFit, 15u)];
-    }
-    std::cout << "  " << randomOutputs.size() << " random candidates: " << randomChecks.count - randomChecks.failures
-              << " of " << randomChecks.count << " checks passed; fit sizes:";
-    for (int n = 0; n < 16; ++n)
-      if (counts[n] > 0)
-        std::cout << " " << n << ":" << counts[n];
-    std::cout << "\n";
-    failed = failed || checks.failures > 0 || randomChecks.failures > 0;
   }
   std::cout << (failed ? "FAILED" : "passed") << "\n";
   return failed ? EXIT_FAILURE : EXIT_SUCCESS;

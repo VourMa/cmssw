@@ -1,3 +1,6 @@
+#include <cstdint>
+#include <vector>
+
 #include <alpaka/alpaka.hpp>
 
 #include "RecoTracker/LSTCore/interface/alpaka/LST.h"
@@ -17,6 +20,8 @@
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/global/EDProducer.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 
+#include "RecoTracker/LST/plugins/LSTFitSizes.h"
+#include "RecoTracker/LSTCore/interface/alpaka/TCSeedStateFit.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TCSeedStatesDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesDeviceCollection.h"
 
@@ -35,6 +40,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           produceTCSeedStates_(config.getParameter<bool>("produceTCSeedStates")),
+          tcFitSizes_(lst::configuredFitSizes(config.getParameter<std::vector<uint32_t>>("tcFitSizes"),
+                                              lst::tcSeedState::kMinFitHits,
+                                              lst::tcSeedState::kMaxFitHits,
+                                              "LSTProducer",
+                                              "tcFitSizes")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           lstESToken_{esConsumes(edm::ESInputTag("", ptCutStr_))},
           lstOutputToken_{produces()},
@@ -55,7 +65,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               &lstInputDC,
               nopLSDupClean_,
               tcpLSTriplets_,
-              produceTCSeedStates_);
+              produceTCSeedStates_,
+              tcFitSizes_);
 
       // Output
       auto lstTrackCandidates = lst.getTrackCandidates();
@@ -82,6 +93,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       // Also produce the Broken Line Fit seed state of every track candidate (lst::TCSeedStatesDeviceCollection).
       // Needs the LST input filled on the device (hltInputLST), not the host lstInputProducer.
       desc.add<bool>("produceTCSeedStates", false);
+      desc.add<std::vector<uint32_t>>("tcFitSizes",
+                                      std::vector<uint32_t>(lst::tcSeedState::kDefaultFitSizes.begin(),
+                                                            lst::tcSeedState::kDefaultFitSizes.end()))
+          ->setComment(
+              "the numbers of hits the seed-state fit of the track candidates may use, each from 5 to 14, one fit "
+              "kernel each: a candidate is fitted with the largest of them not above its number of selected hits, its "
+              "surplus hits dropped; used only with produceTCSeedStates");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -93,6 +111,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool nopLSDupClean_;
     const bool tcpLSTriplets_;
     const bool produceTCSeedStates_;
+    const uint32_t tcFitSizes_;  // one bit per allowed number of fitted hits (lst::fitSizeBit)
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;
     const device::EDPutToken<lst::TrackCandidatesBaseDeviceCollection> lstOutputToken_;

@@ -6,6 +6,7 @@
 // does not run it.
 #ifndef LST_STANDALONE
 
+#include <array>
 #include <cstdint>
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
@@ -16,57 +17,55 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
-  // The numbers of hits the fit uses, one fit kernel each: 14, 12, 10, 8, 6 and 5. A track candidate whose hit
-  // selection keeps nSelected hits is fitted with all of them when nSelected is one of these numbers, with one hit
-  // less when nSelected - 1 is, and with kMaxFitHits hits taken by a stride above kMaxFitHits + 1; below kMinFitHits
-  // it is not fitted. The even sizes are the hit counts of the candidates whose two hits per layer all survive (T4,
-  // T5, pT3, pT5); dropping one hit of an odd count keeps the number of fit kernels small, and the size 5 lets a
-  // candidate left with 5 hits be fitted.
-  constexpr uint32_t kNumFitSizes = 6;
-  constexpr uint32_t kMaxFitHits = 14;
+  // The numbers of hits the fit can use, kMinFitHits to kMaxFitHits, one fit kernel each. The configuration allows a
+  // set of them (fit sizes, one bit per size: lst::fitSizeBit), and only the kernels of the allowed sizes run. A track
+  // candidate whose hit selection keeps nSelected hits is fitted with the largest allowed size not above nSelected
+  // (fitSize): with all of them when nSelected is allowed, without its surplus hits when nSelected is between two
+  // allowed sizes or one above the largest, and with the largest allowed size taken by a stride further above; below
+  // the smallest allowed size it is not fitted. The default sizes, 14, 12, 10, 8, 6 and 5: the even sizes are the hit
+  // counts of the candidates whose two hits per layer all survive (T4, T5, pT3, pT5); dropping one hit of an odd
+  // count keeps the number of fit kernels small, and the size 5 lets a candidate left with 5 hits be fitted.
   constexpr uint32_t kMinFitHits = 5;
+  constexpr uint32_t kMaxFitHits = 14;
+  constexpr uint32_t kNumFitSizes = kMaxFitHits - kMinFitHits + 1;
+  constexpr std::array<uint32_t, 6> kDefaultFitSizes = {5, 6, 8, 10, 12, 14};
+  constexpr uint32_t kDefaultFitSizeBits = ::lst::fitSizeBits(kDefaultFitSizes);
 
-  // the number of hits of the fit of nSelected selected hits: the largest fit size not above nSelected, 0 below the
-  // smallest one
-  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitSize(uint32_t nSelected) {
-    if (nSelected >= 14)
-      return 14;
-    if (nSelected >= 12)
-      return 12;
-    if (nSelected >= 10)
-      return 10;
-    if (nSelected >= 8)
-      return 8;
-    if (nSelected >= 6)
-      return 6;
-    if (nSelected >= 5)
-      return 5;
-    return 0;
+  // the number of hits of the fit of nSelected selected hits with the allowed sizes fitSizes: the largest allowed size
+  // not above nSelected, 0 below the smallest one
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitSize(uint32_t nSelected, uint32_t fitSizes) {
+    return ::lst::largestFitSize(fitSizes, nSelected < kMaxFitHits ? nSelected : kMaxFitHits);
   }
 
-  // the list of the fits of nFit hits, one per fit size: 0 for 14 hits, then 12, 10, 8, 6, and 5 for 5 hits
-  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitList(uint32_t nFit) {
-    return nFit == kMinFitHits ? kNumFitSizes - 1 : (kMaxFitHits - nFit) / 2;
+  // One list of track candidates per allowed size, the largest size first: the list of the fits of nFit hits, and
+  // the number of lists
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t numFitLists(uint32_t fitSizes) {
+    return ::lst::fitSizesBelow(fitSizes, kMaxFitHits + 1);
+  }
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitList(uint32_t nFit, uint32_t fitSizes) {
+    return numFitLists(fitSizes) - 1 - ::lst::fitSizesBelow(fitSizes, nFit);
   }
 
-  static_assert(fitSize(kMaxFitHits) == kMaxFitHits && fitSize(kMinFitHits) == kMinFitHits &&
-                fitSize(kMinFitHits - 1) == 0);
-  static_assert(fitList(14) == 0 && fitList(12) == 1 && fitList(10) == 2 && fitList(8) == 3 && fitList(6) == 4 &&
-                fitList(5) == kNumFitSizes - 1);
+  static_assert(fitSize(kMaxFitHits + 1, kDefaultFitSizeBits) == kMaxFitHits &&
+                fitSize(kMinFitHits, kDefaultFitSizeBits) == kMinFitHits &&
+                fitSize(kMinFitHits - 1, kDefaultFitSizeBits) == 0 && fitSize(13, kDefaultFitSizeBits) == 12);
+  static_assert(numFitLists(kDefaultFitSizeBits) == 6 && fitList(14, kDefaultFitSizeBits) == 0 &&
+                fitList(12, kDefaultFitSizeBits) == 1 && fitList(5, kDefaultFitSizeBits) == 5);
 
   // The hits of the fit of one track candidate, inside out.
   struct FitInput {
     ::lst::FitHit hits[kMaxFitHits];
   };
 
-  // The sizes of the fit lists and the per-event counters of the product, filled with atomics.
+  // The sizes of the fit lists (numFitLists of them) and the per-event counters of the product, filled with atomics.
   struct Counters {
     uint32_t listSize[kNumFitSizes];
     uint32_t nNotFittedPLS, nTooFewHits, nNonFinite, nChargeMismatch, nNonPositiveVariance;
   };
 
-  // The device buffers the fit works in, allocated by the caller for nTCs track candidates: inputs and states hold
-  // nTCs entries, lists kNumFitSizes lists of nTCs entries, counters one entry.
+  // The device buffers the fit works in, allocated by the caller for nTCs track candidates and the allowed sizes
+  // fitSizes: inputs and states hold nTCs entries, lists numFitLists(fitSizes) lists of nTCs entries, counters one
+  // entry.
   struct Scratch {
     FitInput* inputs;
     ::lst::FittedState* states;
@@ -75,13 +74,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   };
 
   // The seed states of the first nTCs track candidates of `candidates` into `seedStates` (nTCs rows),
-  // with the hits of `input`.
+  // with the hits of `input` and the allowed fit sizes fitSizes.
   void fitSeedStates(Queue& queue,
                      ::lst::LSTInputConstView input,
                      ::lst::TrackCandidatesBaseConst candidates,
                      uint32_t nTCs,
                      ::lst::TCSeedStatesView seedStates,
-                     Scratch const& scratch);
+                     Scratch const& scratch,
+                     uint32_t fitSizes);
 
   // The steps of fitSeedStates.
   // Per track candidate: the hit selection, the hits of its fit and its entry in the list of its fit size, or for a
@@ -90,12 +90,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                    ::lst::LSTInputConstView input,
                    ::lst::TrackCandidatesBaseConst candidates,
                    uint32_t nTCs,
-                   Scratch const& scratch);
+                   Scratch const& scratch,
+                   uint32_t fitSizes);
 
-  // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections.
-  // One instantiation per compilation unit.
+  // The Broken Line Fit of the track candidates in list `list`, the list of N hits, with the counters of its
+  // rejections. One instantiation per compilation unit.
   template <uint32_t N>
-  void fitCandidates(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, Scratch const& scratch);
+  void fitCandidates(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, uint32_t list, Scratch const& scratch);
 
   // The rows and the per-event scalars of the product.
   void fillSeedStates(Queue& queue,

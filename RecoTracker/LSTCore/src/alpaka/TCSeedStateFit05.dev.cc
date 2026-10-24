@@ -6,7 +6,8 @@
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
   // the fits of 5 hits, in a compilation unit of their own
-  template void fitCandidates<5>(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, Scratch const& scratch);
+  template void fitCandidates<5>(
+      Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, uint32_t list, Scratch const& scratch);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState
 

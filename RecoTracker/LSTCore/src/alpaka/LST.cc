@@ -18,7 +18,8 @@ void LST::run(Queue& queue,
               LSTInputDeviceCollection const* lstInputDC,
               bool no_pls_dupclean,
               bool tc_pls_triplets,
-              bool produceTCSeedStates) {
+              bool produceTCSeedStates,
+              uint32_t tcFitSizes) {
   auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData);
 
   event.addInputToEvent(lstInputDC);
@@ -139,7 +140,7 @@ void LST::run(Queue& queue,
 #ifndef LST_STANDALONE
   // only when asked for: otherwise nothing is allocated or launched
   if (produceTCSeedStates)
-    event.fitTCSeedStates();
+    event.fitTCSeedStates(tcFitSizes);
 #endif
 
   // after the last allocation of the event, so that the summary includes the seed-state fit
