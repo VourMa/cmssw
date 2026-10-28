@@ -139,17 +139,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
 
     struct MakePixelSegmentsKernel {
       ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                    ::reco::TrackBlocksConstView tracks,
                                     uint32_t nTracks,
                                     Settings settings,
                                     FittedState const* states,
                                     PixelSegmentCandidate* candidates,
                                     Counters* counters) const {
+        auto const trackView = tracks.tracks();
         for (uint32_t track : uniform_elements(acc, nTracks)) {
           FittedState const& state = states[track];
           if (state.status != static_cast<uint8_t>(::lst::SeedStateStatus::kOk))
             continue;
           PixelSegmentCandidate& candidate = candidates[track];
-          makePixelSegment(state, settings, candidate);
+          makePixelSegment(state, trackView, track, settings, candidate);
           if (candidate.pcaStatus == ::lst::PixelSegmentClosestApproach::kNotConverged)
             alpaka::atomicAdd(acc, &counters->nPCANotConverged, 1u, alpaka::hierarchy::Blocks{});
           else if (candidate.pcaStatus == ::lst::PixelSegmentClosestApproach::kNonFinite)
@@ -426,6 +428,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
   }
 
   void makePixelSegments(Queue& queue,
+                         ::reco::TrackBlocksConstView tracks,
                          uint32_t nTracks,
                          Settings const& settings,
                          FittedState const* states,
@@ -438,6 +441,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     alpaka::exec<Acc1D>(queue,
                         make_workdiv<Acc1D>(divide_up_by(nTracks, kThreads), kThreads),
                         MakePixelSegmentsKernel{},
+                        tracks,
                         nTracks,
                         settings,
                         states,

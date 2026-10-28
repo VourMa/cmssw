@@ -57,6 +57,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ptCut_(iConfig.getParameter<double>("ptCut")),
           maxITHitsToDropOTHitsPurePLS_(iConfig.getParameter<int>("maxITHitsToDropOTHitsPurePLS")),
           produceSeeds_(iConfig.getParameter<bool>("produceSeeds")),
+          pcaFromPixelTrackState_(iConfig.getParameter<bool>("pcaFromPixelTrackState")),
           pixelTracksSoAToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracksSoA"))),
           pixelTracksToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
           pixelTrackIndexToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
@@ -110,6 +111,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "surface of its last hit with the propagator, or attached to it without propagation if the step fails");
       desc.add<edm::ESInputTag>("propagator", edm::ESInputTag("", "AnyDirectionAnalyticalPropagator"))
           ->setComment("the any-direction analytical propagator of the seeds; used only with produceSeeds");
+      desc.add<bool>("pcaFromPixelTrackState", false)
+          ->setComment(
+              "take the pLS closest-approach quantities (momentum, dxy, dz, ptErr, etaErr) from the pixel track's "
+              "state in pixelTracksSoA, without propagation, instead of propagating the fitted state at the last hit "
+              "to the beam line; the charge is the fitted state's in both cases");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -134,7 +140,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                                 bField_,
                                                 pixelHits.nHits(),
                                                 static_cast<uint32_t>(caModuleStart.size() - 1),
-                                                static_cast<uint32_t>(std::max(maxITHitsToDropOTHitsPurePLS_, 0))};
+                                                static_cast<uint32_t>(std::max(maxITHitsToDropOTHitsPurePLS_, 0)),
+                                                pcaFromPixelTrackState_};
 
       edmIndex_.emplace(cms::alpakatools::make_host_buffer<int32_t[]>(queue, nTracks_));
       for (uint32_t track = 0; track < nTracks_; ++track)
@@ -157,8 +164,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       states_.emplace(cms::alpakatools::make_device_buffer<FittedState[]>(queue, nTracks_));
       itStates_.emplace(cms::alpakatools::make_device_buffer<FittedState[]>(queue, nTracks_));
 
+      auto const pixelTracksSoA = iEvent.get(pixelTracksSoAToken_).const_view();
       lstInputDevice::prepareTracks(queue,
-                                    iEvent.get(pixelTracksSoAToken_).const_view(),
+                                    pixelTracksSoA,
                                     nTracks_,
                                     edmIndexDevice.data(),
                                     pixelHits.const_view().trackingHits(),
@@ -176,7 +184,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       lstInputDevice::fitAllTracks(
           queue, nTracks_, inputs.data(), bField_, lists.data(), counters_->data(), states_->data(), itStates_->data());
       lstInputDevice::makePixelSegments(
-          queue, nTracks_, settings, states_->data(), candidates_->data(), counters_->data());
+          queue, pixelTracksSoA, nTracks_, settings, states_->data(), candidates_->data(), counters_->data());
 
       seedIndex_.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue, nTracks_));
       segmentIndex_.emplace(cms::alpakatools::make_device_buffer<uint32_t[]>(queue, nTracks_));
@@ -313,6 +321,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const float ptCut_;
     const int maxITHitsToDropOTHitsPurePLS_;
     const bool produceSeeds_;
+    const bool pcaFromPixelTrackState_;
     const device::EDGetToken<reco::TracksSoACollection> pixelTracksSoAToken_;
     const edm::EDGetTokenT<::reco::TrackCollection> pixelTracksToken_;
     const edm::EDGetTokenT<std::vector<uint32_t>> pixelTrackIndexToken_;

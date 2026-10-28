@@ -7,6 +7,7 @@
 #include <alpaka/alpaka.hpp>
 
 #include "RecoTracker/LST/interface/BLFCurvilinearJacobian.h"
+#include "RecoTracker/LST/interface/PixelSegmentClosestApproachResult.h"
 #include "RecoTracker/LSTCore/interface/Common.h"
 #include "RecoTracker/LSTCore/interface/PixelSegmentParameters.h"
 #include "RecoTracker/LSTCore/interface/SeedStateFitTypes.h"
@@ -14,23 +15,6 @@
 #include "TrackingTools/TrajectoryState/interface/curvilinear2PerigeeJacobian.h"
 
 namespace lst {
-
-  // The result of closestApproach. On a failure (status not kValid) the momentum,
-  // dxy, dz, ptErr, etaErr and the charge are zero.
-  struct PixelSegmentClosestApproach {
-    enum Status : uint8_t {
-      kValid = 0,
-      // the closest approach was not found: no convergence, or a state that is not a helix (q = 0, Bz = 0, p = 0)
-      kNotConverged = 1,
-      // a non-finite input, momentum or output
-      kNonFinite = 2,
-    };
-    float px, py, pz;     // momentum at the closest approach, GeV
-    float dxy, dz;        // relative to the beam-spot point, as pixelSegmentImpactParameters
-    float ptErr, etaErr;  // as pixelSegmentMomentumErrors, from the perigee (transverse curvature, theta) errors
-    int8_t charge;
-    uint8_t status;
-  };
 
   class UniformField {
   public:
