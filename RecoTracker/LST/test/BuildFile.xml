@@ -66,6 +66,53 @@
   <flags ALPAKA_BACKENDS="1"/>
 </bin>
 
+<!-- the closest approach from the pixel-track state, on SoA rows built in the test -->
+<bin file="alpaka/testPixelSegmentClosestApproachFromPixelTrack.dev.cc" name="testPixelSegmentClosestApproachFromPixelTrack">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
+
+<!-- the two closest-approach functions on the same noiseless helices -->
+<bin file="alpaka/testPixelSegmentClosestApproachPaths.dev.cc" name="testPixelSegmentClosestApproachPaths">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
+
+<!-- the closest approach from the pixel-track state against the reco::Track that the release makes from the same row -->
+<bin file="testPixelSegmentClosestApproachFromPixelTrackVsRecoTrack.cc" name="testPixelSegmentClosestApproachFromPixelTrackVsRecoTrack">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="DataFormats/TrajectoryState"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/UniformEngine"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/PixelTrackFitting"/>
+  <use name="TrackingTools/AnalyticalJacobians"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+</bin>
+
 <bin file="alpaka/testLSTInputDeviceTrackFit.dev.cc" name="testLSTInputDeviceTrackFit">
   <use name="alpaka"/>
   <use name="eigen"/>

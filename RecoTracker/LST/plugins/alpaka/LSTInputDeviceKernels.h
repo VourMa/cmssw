@@ -92,6 +92,9 @@ namespace lstInputDevice {
     uint32_t nPixelHits;             // pixel-track hit indices below this are pixel hits, then the CA's OT hits
     uint32_t nCAOTModules;           // OT modules of the CA (caModuleStart has nCAOTModules + 1 entries)
     uint32_t maxITHitsToDropOTHits;  // at most kITFitHits
+    // the closest approach from the pixel track's state in the pixel-track SoA, without propagation, instead of from
+    // the stored state propagated to the beam line
+    bool pcaFromPixelTrackState = false;
   };
 
   // per-event totals: seeds, pLS and pLS hits
@@ -169,8 +172,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     FittedState* states,
                     FittedState* itStates);
 
-  // Per track with a full state of status kOk: the closest approach to the beam line and the pLS.
+  // Per track with a full state of status kOk: the closest approach to the beam line and the pLS. tracks is the
+  // pixel-track SoA of prepareTracks, read only with settings.pcaFromPixelTrackState.
   void makePixelSegments(Queue& queue,
+                         ::reco::TrackBlocksConstView tracks,
                          uint32_t nTracks,
                          Settings const& settings,
                          FittedState const* states,

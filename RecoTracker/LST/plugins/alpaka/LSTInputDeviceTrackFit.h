@@ -11,6 +11,7 @@
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 #include "RecoTracker/LST/interface/PixelSegmentClosestApproach.h"
+#include "RecoTracker/LST/interface/PixelSegmentClosestApproachFromPixelTrack.h"
 #include "RecoTracker/LSTCore/interface/Common.h"
 #include "RecoTracker/LSTCore/interface/OTHitCovariance.h"
 #include "RecoTracker/LSTCore/interface/PixelSegmentParameters.h"
@@ -167,20 +168,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     return result;
   }
 
-  // The closest approach to the beam line and the pLS of a full state of status kOk,
-  // as LSTInputProducer computes them from a seed:
+  // The pLS of a full state of status kOk with its closest approach pca to the beam line,
+  // as LSTInputProducer computes it from a seed:
   // - the quantities on the last hit from the stored state,
-  // - those at the closest approach from lst::closestApproach in the uniform field of the fit.
+  // - those at the closest approach from pca.
   // A failed closest approach keeps the pLS with zero closest-approach quantities and charge.
   // candidate.pixelType is kInvalid when the track gives no pLS; the other pLS fields are then not set.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void makePixelSegment(FittedState const& state,
+                                                       ::lst::PixelSegmentClosestApproach const& pca,
                                                        Settings const& settings,
                                                        PixelSegmentCandidate& candidate) {
     auto const& row = state.row;
-    const beamLineClosestApproach::BeamLine beamLine{{settings.beamSpotX, settings.beamSpotY, settings.beamSpotZ},
-                                                     {settings.beamSlopeX, settings.beamSlopeY, 1.f}};
-    const ::lst::PixelSegmentClosestApproach pca =
-        ::lst::closestApproach(row, ::lst::UniformField(settings.bField), beamLine);
     candidate.pcaStatus = pca.status;
 
     const float ptIn = settings.bField / std::abs(row.kappa);
@@ -216,6 +214,35 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     candidate.eta = std::asinh(row.cotTheta);
     candidate.phi = row.phi;
     candidate.deltaPhi = deltaPhi;
+  }
+
+  // The pLS of a full state of status kOk with the closest approach from lst::closestApproach: the stored state
+  // propagated to the beam line in the uniform field of the fit. settings.pcaFromPixelTrackState is not read.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void makePixelSegment(FittedState const& state,
+                                                       Settings const& settings,
+                                                       PixelSegmentCandidate& candidate) {
+    const beamLineClosestApproach::BeamLine beamLine{{settings.beamSpotX, settings.beamSpotY, settings.beamSpotZ},
+                                                     {settings.beamSlopeX, settings.beamSlopeY, 1.f}};
+    makePixelSegment(
+        state, ::lst::closestApproach(state.row, ::lst::UniformField(settings.bField), beamLine), settings, candidate);
+  }
+
+  // The pLS of a full state of status kOk of pixel track `track` of the pixel-track SoA view tracks: with
+  // settings.pcaFromPixelTrackState, the closest approach from lst::closestApproachFromPixelTrack, the pixel track's
+  // state in tracks with the charge of the stored state; otherwise from lst::closestApproach, as above.
+  template <typename TrackView>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void makePixelSegment(FittedState const& state,
+                                                       TrackView const& tracks,
+                                                       uint32_t track,
+                                                       Settings const& settings,
+                                                       PixelSegmentCandidate& candidate) {
+    if (settings.pcaFromPixelTrackState)
+      makePixelSegment(state,
+                       ::lst::closestApproachFromPixelTrack(tracks, track, settings.bField, state.row.charge),
+                       settings,
+                       candidate);
+    else
+      makePixelSegment(state, settings, candidate);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice
