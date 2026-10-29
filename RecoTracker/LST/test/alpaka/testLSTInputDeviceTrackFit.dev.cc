@@ -64,7 +64,7 @@ namespace {
   constexpr double kPLSDeltaPhi = 1e-6;  // rad
   // deltaPhi against the truth: the phi tolerance plus the azimuth of the position tolerance at r >= 10 cm
   constexpr double kDeltaPhiPosition = 1e-5;  // rad
-  // the uniform-field identity ptPCA = ptIn, to float rounding (as the closest-approach unit test)
+  // the identity ptPCA = ptIn of the stand-in pixel-track row of the state, to float rounding
   constexpr double kPtIdentity = 5e-6;
 
   // rotations about the beam axis: exact for multiples of 90 degrees (quarterTurns), else by `angle` in double
@@ -598,7 +598,7 @@ namespace {
       // the device asinh against the host's: a few ulps
       checks("pLS: eta = asinh(cot)", 4., "ulp")
           .add(std::abs(candidate.eta - std::asinh(state.row.cotTheta)) / ulp(candidate.eta), c.label);
-      checks("pLS: ptPCA = ptIn (uniform field)", kPtIdentity, "rel")
+      checks("pLS: ptPCA = ptIn (row of the state)", kPtIdentity, "rel")
           .add(std::abs(candidate.kinematics.ptPCA - candidate.ptIn) / candidate.ptIn, c.label);
     }
 

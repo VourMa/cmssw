@@ -28,7 +28,7 @@ namespace lst {
   // The charge of the result is `charge`, the charge of the pLS seed state, so that the pLS and its seed agree; the
   // sign of q/pT enters only the errors. Only the five state elements and the three covariance elements above are
   // read. Status: kNonFinite for q/pT = 0 or a non-finite output (from a non-finite input); kNotConverged for
-  // charge = 0, which is not a helix. On a failure the outputs are zero, as for lst::closestApproach.
+  // charge = 0, which is not a helix. On a failure the outputs are zero.
   template <typename TrackView>
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE PixelSegmentClosestApproach
   closestApproachFromPixelTrack(TrackView const& tracks, int32_t track, float bField, int8_t charge) {

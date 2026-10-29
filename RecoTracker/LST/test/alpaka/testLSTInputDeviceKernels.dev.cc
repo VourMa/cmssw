@@ -14,12 +14,11 @@
 // them run on the gathered fit inputs (states with identical bits, the closest approach within the tolerances of two
 // compilations of it); the seed, pLS and hit indices; the LST input and the seed-state product with every counter;
 // events without pixel tracks, without OT hits, and without any input; and the independence of every per-track
-// result from the order of the tracks. The same events are also run with the closest approach taken from the pixel
-// tracks' state (Settings::pcaFromPixelTrackState), on pixel-track rows made here, with charges that differ from
-// those of the stored states for some tracks and rows that the function rejects: each pLS is checked against
-// lst::closestApproachFromPixelTrack called on the same row of the same SoA (the fields it sets directly bit for bit,
-// those derived from its momentum within the tolerances of two compilations of the derivation) and against the row
-// itself, and the Broken Line Fit side of the pLS and the states against the run with the switch off.
+// result from the order of the tracks. The closest approach is taken from the pixel tracks' state, on pixel-track rows
+// made here, with charges that differ from those of the stored states for some tracks and rows that the function
+// rejects: each pLS is checked against lst::closestApproachFromPixelTrack called on the same row of the same SoA (the
+// fields it sets directly bit for bit, those derived from its momentum within the tolerances of two compilations of
+// the derivation) and against the row itself.
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
 
@@ -510,6 +509,7 @@ namespace {
 
   struct RefitKernel {
     ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                  ::reco::TrackBlocksConstView tracks,
                                   ::lstInputDevice::FitInput const* inputs,
                                   Settings settings,
                                   uint32_t nTracks,
@@ -526,16 +526,15 @@ namespace {
         if (itStates[t].nFit == kITFitHits)
           fit::fitState<kITFitHits>(acc, inputs[t].itHits, settings.bField, itStates[t], work);
         if (states[t].status == static_cast<uint8_t>(SeedStateStatus::kOk))
-          fit::makePixelSegment(states[t], settings, candidates[t]);
+          fit::makePixelSegment(states[t], tracks.tracks(), t, settings, candidates[t]);
       }
     }
   };
 
-  // The row of the pixel-track SoA of track c in the runs with the closest approach from the pixel tracks' state:
-  // (phi, tip, q/pT, cot(theta), zip) and the packed covariance, of which only var(q/pT), cov(q/pT, cot(theta)) and
-  // var(cot(theta)) (elements 9, 10 and 12) are finite, as the function reads no other. The sign of q/pT is random,
-  // so the charge differs from that of the stored state for about half of the tracks. One track in 13 has q/pT = 0 and
-  // one in 17 a NaN variance of q/pT: rows that the function rejects.
+  // The row of the pixel-track SoA of track c: (phi, tip, q/pT, cot(theta), zip) and the packed covariance, of which
+  // only var(q/pT), cov(q/pT, cot(theta)) and var(cot(theta)) (elements 9, 10 and 12) are finite, as the function
+  // reads no other. The sign of q/pT is random, so the charge differs from that of the stored state for about half of
+  // the tracks. One track in 13 has q/pT = 0 and one in 17 a NaN variance of q/pT: rows that the function rejects.
   struct PixelTrackRow {
     float state[5];
     float covariance[15];
@@ -586,7 +585,7 @@ namespace {
     // the per-track functions on the gathered fit inputs (RefitKernel)
     std::vector<PixelSegmentCandidate> refitCandidates;
     std::vector<FittedState> refitStates, refitITStates;
-    // with the switch on: lst::closestApproachFromPixelTrack on the row of every track
+    // lst::closestApproachFromPixelTrack on the row of every track
     std::vector<::lst::PixelSegmentClosestApproach> directPCA;
     std::vector<uint32_t> lists, seedIndex, segmentIndex, hitOffset;
     Counters counters{};
@@ -684,13 +683,11 @@ namespace {
           ++offset;
         }
         trackView[t].hitOffsets() = offset;
-        if (settings.pcaFromPixelTrackState) {
-          const PixelTrackRow row = pixelTrackRow(order[t]);
-          for (int k = 0; k < 5; ++k)
-            trackView[t].state()(k) = row.state[k];
-          for (int k = 0; k < 15; ++k)
-            trackView[t].covariance()(k) = row.covariance[k];
-        }
+        const PixelTrackRow row = pixelTrackRow(order[t]);
+        for (int k = 0; k < 5; ++k)
+          trackView[t].state()(k) = row.state[k];
+        for (int k = 0; k < 15; ++k)
+          trackView[t].covariance()(k) = row.covariance[k];
         edmIndex[t] = tracks[order[t]].hasEdmTrack ? static_cast<int32_t>(order[t]) : -1;
       }
     }
@@ -738,7 +735,7 @@ namespace {
     input::makePixelSegments(
         queue, tracksDevice.const_view(), nTracks, settings, states.data(), candidates.data(), counters.data());
     auto directPCA = cms::alpakatools::make_device_buffer<::lst::PixelSegmentClosestApproach[]>(queue, nTracks);
-    if (settings.pcaFromPixelTrackState && nTracks > 0)
+    if (nTracks > 0)
       alpaka::exec<Acc1D>(queue,
                           cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nTracks, 64), 64),
                           DirectClosestApproachKernel{},
@@ -758,6 +755,7 @@ namespace {
           queue,
           cms::alpakatools::make_workdiv<Acc1D>(cms::alpakatools::divide_up_by(nTracks, kRefitThreads), kRefitThreads),
           RefitKernel{},
+          tracksDevice.const_view(),
           inputs.data(),
           settings,
           nTracks,
@@ -820,8 +818,7 @@ namespace {
     out.refitStates = toHost<FittedState>(queue, refitStates, nTracks);
     out.refitITStates = toHost<FittedState>(queue, refitITStates, nTracks);
     out.refitCandidates = toHost<PixelSegmentCandidate>(queue, refitCandidates, nTracks);
-    if (settings.pcaFromPixelTrackState)
-      out.directPCA = toHost<::lst::PixelSegmentClosestApproach>(queue, directPCA, nTracks);
+    out.directPCA = toHost<::lst::PixelSegmentClosestApproach>(queue, directPCA, nTracks);
     out.lists = toHost<uint32_t>(queue, lists, kNumFitLists * nTracks);
     out.seedIndex = toHost<uint32_t>(queue, seedIndex, nTracks);
     out.segmentIndex = toHost<uint32_t>(queue, segmentIndex, nTracks);
@@ -1462,10 +1459,9 @@ namespace {
     }
   }
 
-  // what the runs with the closest approach from the pixel tracks' state covered
-  struct SwitchSummary {
-    uint32_t nOk = 0, nValid = 0, nNonFinite = 0, nNotConverged = 0, nChargeDiffers = 0, nSegments = 0,
-             nTypeChanged = 0, nBLFCompared = 0;
+  // what the checks of the closest approach from the pixel tracks' state covered
+  struct RowSummary {
+    uint32_t nOk = 0, nValid = 0, nNonFinite = 0, nNotConverged = 0, nChargeDiffers = 0, nSegments = 0;
   };
 
   // The float unit roundoff and the tolerances of lst::closestApproachFromPixelTrack against the double evaluation of
@@ -1473,37 +1469,29 @@ namespace {
   constexpr double kRoundoff = 0x1p-24;
   constexpr double kRowTransverse = 8. * kRoundoff, kRowLongitudinal = 4. * kRoundoff;
 
-  // One event run with the switch on (`on`, the pixel tracks' rows of pixelTrackRow) against the same event with it
-  // off (`off`): the Broken Line Fit side unchanged, and every closest-approach field of the pLS against the
-  // function on the same row.
-  void evaluateSwitch(Checks& checks,
-                      std::string const& event,
-                      std::vector<EventTrack> const& tracks,
-                      std::vector<uint32_t> const& order,
-                      PipelineOutput const& off,
-                      PipelineOutput const& on,
-                      Settings const& settings,
-                      SwitchSummary& summary) {
+  // One event run (`on`, the pixel tracks' rows of pixelTrackRow): every closest-approach field of the pLS against
+  // the function on the same row, and against the row itself.
+  void evaluateRows(Checks& checks,
+                    std::string const& event,
+                    std::vector<EventTrack> const& tracks,
+                    std::vector<uint32_t> const& order,
+                    PipelineOutput const& on,
+                    Settings const& settings,
+                    RowSummary& summary) {
     using ::lst::PixelSegmentClosestApproach;
     const uint32_t nTracks = order.size();
-    checks("switch on: seeds and fit states as with the switch off", 0., "")
-        .require(on.totals.nSeeds == off.totals.nSeeds && on.directPCA.size() == nTracks, event);
+    checks("SoA rows: one closest approach per track", 0., "").require(on.directPCA.size() == nTracks, event);
     auto const segments = on.lstInput->const_view().pixelSeeds();
     uint32_t nNotConverged = 0, nNonFinite = 0;
     for (uint32_t t = 0; t < nTracks; ++t) {
       const std::string label = event + ": " + tracks[order[t]].label;
       FittedState const& state = on.states[t];
       PixelSegmentCandidate const& candidate = on.candidates[t];
-      PixelSegmentCandidate const& offCandidate = off.candidates[t];
-      checks("switch on: full and IT-only states identical to those with the switch off", 0., "")
-          .require(sameState(state, off.states[t]) && sameState(on.itStates[t], off.itStates[t]), label);
       if (!isOk(state)) {
-        checks("switch on: no pLS without a full state of status kOk", 0., "")
+        checks("SoA rows: no pLS without a full state of status kOk", 0., "")
             .require(candidate.pixelType == ::lst::PixelType::kInvalid, label);
         continue;
       }
-      checks("switch on: fit inputs, slots and hit counts identical to those with the switch off", 0., "")
-          .require(samePreparation(candidate, offCandidate, true), label);
       ++summary.nOk;
 
       // the function on the same row of the same SoA, and the row itself
@@ -1515,7 +1503,7 @@ namespace {
       summary.nValid += valid;
       summary.nNonFinite += direct.status == PixelSegmentClosestApproach::kNonFinite;
       summary.nNotConverged += direct.status == PixelSegmentClosestApproach::kNotConverged;
-      checks("switch on: the function's status is kNonFinite exactly for the rejected rows", 0., "")
+      checks("SoA rows: the function's status is kNonFinite exactly for the rejected rows", 0., "")
           .require((direct.status == PixelSegmentClosestApproach::kNonFinite) ==
                            (row.state[2] == 0.f || std::isnan(row.covariance[9])) &&
                        direct.status != PixelSegmentClosestApproach::kNotConverged,
@@ -1525,43 +1513,32 @@ namespace {
         const double pt = 1. / std::abs(double(row.state[2]));
         const double px = pt * std::cos(double(row.state[0])), py = pt * std::sin(double(row.state[0]));
         const double pz = pt * row.state[3];
-        checks("switch on: the function on the row: dxy = -tip, dz = zip, the charge of the stored state", 0., "")
+        checks("SoA rows: the function on the row: dxy = -tip, dz = zip, the charge of the stored state", 0., "")
             .require(direct.dxy == -row.state[1] && direct.dz == row.state[4] && direct.charge == state.row.charge,
                      label);
-        checks("switch on: the function on the row: px, py relative to pT", kRowTransverse, "")
+        checks("SoA rows: the function on the row: px, py relative to pT", kRowTransverse, "")
             .add(std::max(std::abs(direct.px - px), std::abs(direct.py - py)) / pt, label);
-        checks("switch on: the function on the row: pz relative to |pz|", kRowLongitudinal, "")
+        checks("SoA rows: the function on the row: pz relative to |pz|", kRowLongitudinal, "")
             .add(std::abs(direct.pz - pz) / std::abs(pz), label);
       } else {
-        checks("switch on: a rejected row gives zero outputs and charge", 0., "")
+        checks("SoA rows: a rejected row gives zero outputs and charge", 0., "")
             .require(direct.px == 0.f && direct.py == 0.f && direct.pz == 0.f && direct.dxy == 0.f &&
                          direct.dz == 0.f && direct.ptErr == 0.f && direct.etaErr == 0.f && direct.charge == 0,
                      label);
       }
 
       // the candidate against the function: the status and, for a pLS, the fields it sets from the result
-      checks("switch on: pcaStatus of the candidate is the function's status", 0., "")
+      checks("SoA rows: pcaStatus of the candidate is the function's status", 0., "")
           .require(candidate.pcaStatus == direct.status, label);
-      if (candidate.pixelType == ::lst::PixelType::kInvalid) {
-        // no pLS: the type must follow from the BLF ptIn and deltaPhi of the run with the switch off and the
-        // function's ptErr
-        if (offCandidate.pixelType != ::lst::PixelType::kInvalid)
-          checks("switch on: no pLS only where the type formula gives none", 0., "")
-              .require(
-                  ::lst::pixelSegmentType(offCandidate.ptIn, direct.ptErr, offCandidate.deltaPhi, settings.ptCut) ==
-                      ::lst::PixelType::kInvalid,
-                  label);
-        summary.nTypeChanged += offCandidate.pixelType != ::lst::PixelType::kInvalid;
+      if (candidate.pixelType == ::lst::PixelType::kInvalid)
         continue;
-      }
       ++summary.nSegments;
-      summary.nTypeChanged += candidate.pixelType != offCandidate.pixelType;
       auto const& k = candidate.kinematics;
-      checks("switch on: pLS dxy, dz, ptErr, etaErr and charge identical to the function's on the same row", 0., "")
+      checks("SoA rows: pLS dxy, dz, ptErr, etaErr and charge identical to the function's on the same row", 0., "")
           .require(same(k.dxy, direct.dxy) && same(k.dz, direct.dz) && same(candidate.ptErr, direct.ptErr) &&
                        same(candidate.etaErr, direct.etaErr) && candidate.charge == direct.charge,
                    label);
-      checks("switch on: pLS type from ptIn, the function's ptErr and deltaPhi", 0., "")
+      checks("SoA rows: pLS type from ptIn, the function's ptErr and deltaPhi", 0., "")
           .require(candidate.pixelType ==
                        ::lst::pixelSegmentType(candidate.ptIn, direct.ptErr, candidate.deltaPhi, settings.ptCut),
                    label);
@@ -1573,46 +1550,30 @@ namespace {
       const float phiPCA = std::atan2(direct.py, direct.px);
       if (valid) {
         auto difference = [](float x, float y) { return sameValue(x, y) ? 0. : std::abs(double(x) - y); };
-        checks("switch on: pLS PCA position from the function's result (host recomputation)", kPLSPosition, "cm")
+        checks("SoA rows: pLS PCA position from the function's result (host recomputation)", kPLSPosition, "cm")
             .add(std::max({difference(k.pcaX, pcaX), difference(k.pcaY, pcaY), difference(k.pcaZ, pcaZ)}), label);
-        checks("switch on: pLS ptPCA (rel), etaPCA, phiPCA (rad) from the function's result", kPLSMomentum, "")
+        checks("SoA rows: pLS ptPCA (rel), etaPCA, phiPCA (rad) from the function's result", kPLSMomentum, "")
             .add(std::max({difference(k.ptPCA, ptPCA) / ptPCA,
                            difference(k.etaPCA, etaPCA),
                            std::abs(std::remainder(difference(k.phiPCA, phiPCA), 2. * kPi))}),
                  label);
       } else {
         // zero momentum, impact parameters, errors and charge; the PCA position is rebuilt from them and is not finite
-        checks("switch on: a rejected row keeps the pLS with zero ptPCA, etaPCA, phiPCA and NaN PCA position", 0., "")
+        checks("SoA rows: a rejected row keeps the pLS with zero ptPCA, etaPCA, phiPCA and NaN PCA position", 0., "")
             .require(k.ptPCA == 0.f && k.etaPCA == 0.f && k.phiPCA == 0.f && std::isnan(k.pcaX) && std::isnan(k.pcaY) &&
                          std::isnan(k.pcaZ),
                      label);
       }
-      checks("switch on: pLS superbin from its own etaPCA, phiPCA and dz", 0., "")
+      checks("SoA rows: pLS superbin from its own etaPCA, phiPCA and dz", 0., "")
           .require(candidate.superbin == ::lst::pixelSegmentSuperbin(k.etaPCA, k.phiPCA, k.dz), label);
       auto const segment = segments[on.segmentIndex[t]];
-      checks("switch on: LST input pLS row carries the candidate's ptErr, etaErr, charge, ptIn and type", 0., "")
+      checks("SoA rows: LST input pLS row carries the candidate's ptErr, etaErr, charge, ptIn and type", 0., "")
           .require(same(segment.ptErr(), candidate.ptErr) && same(segment.etaErr(), candidate.etaErr) &&
                        segment.charge() == candidate.charge && same(segment.ptIn(), candidate.ptIn) &&
                        segment.pixelType() == candidate.pixelType,
                    label);
-
-      // the Broken Line Fit side unchanged: where both runs give a pLS (the type depends on ptErr), ptIn, p, eta, phi,
-      // deltaPhi and the last-hit position are those of the run with the switch off
-      if (offCandidate.pixelType != ::lst::PixelType::kInvalid) {
-        ++summary.nBLFCompared;
-        auto const& ko = offCandidate.kinematics;
-        checks("switch on: ptIn, px, py, pz, eta, phi, deltaPhi and last hit identical to the run with the switch off",
-               0.,
-               "")
-            .require(same(candidate.ptIn, offCandidate.ptIn) && same(candidate.px, offCandidate.px) &&
-                         same(candidate.py, offCandidate.py) && same(candidate.pz, offCandidate.pz) &&
-                         same(candidate.eta, offCandidate.eta) && same(candidate.phi, offCandidate.phi) &&
-                         same(candidate.deltaPhi, offCandidate.deltaPhi) && same(k.lastHitX, ko.lastHitX) &&
-                         same(k.lastHitY, ko.lastHitY) && same(k.lastHitZ, ko.lastHitZ),
-                     label);
-      }
     }
-    checks("switch on: counters of the closest-approach failures are those of the function's statuses", 0., "")
+    checks("SoA rows: counters of the closest-approach failures are those of the function's statuses", 0., "")
         .require(on.counters.nPCANotConverged == nNotConverged && on.counters.nPCANonFinite == nNonFinite, event);
   }
 
@@ -1675,17 +1636,13 @@ int main() {
     evaluate(checks, "permuted", hits, tracks, permuted, reference, inPermutedOrder, settings, summary);
     compareOrders(checks, settings, tracks, order, inOrder, permuted, inPermutedOrder);
 
-    // the closest approach from the pixel tracks' state: the same events with the switch on, against the runs above
-    Settings switchedOn = settings;
-    switchedOn.pcaFromPixelTrackState = true;
-    SwitchSummary switchSummary;
-    const PipelineOutput inOrderOn = runPipeline(queue, hits, tracks, order, switchedOn);
-    evaluateSwitch(checks, "in order", tracks, order, inOrder, inOrderOn, switchedOn, switchSummary);
-    const PipelineOutput inPermutedOrderOn = runPipeline(queue, hits, tracks, permuted, switchedOn);
-    evaluateSwitch(checks, "permuted", tracks, permuted, inPermutedOrder, inPermutedOrderOn, switchedOn, switchSummary);
-    checks("switch on: the events cover valid rows, rejected rows, charges unlike the stored state's, pLS", 0., "")
-        .require(switchSummary.nValid > 0 && switchSummary.nNonFinite > 0 && switchSummary.nChargeDiffers > 0 &&
-                     switchSummary.nSegments > 0 && switchSummary.nBLFCompared > 0,
+    // the closest approach from the pixel tracks' state, against the function on the same rows
+    RowSummary rowSummary;
+    evaluateRows(checks, "in order", tracks, order, inOrder, settings, rowSummary);
+    evaluateRows(checks, "permuted", tracks, permuted, inPermutedOrder, settings, rowSummary);
+    checks("SoA rows: the events cover valid rows, rejected rows, charges unlike the stored state's, pLS", 0., "")
+        .require(rowSummary.nValid > 0 && rowSummary.nNonFinite > 0 && rowSummary.nChargeDiffers > 0 &&
+                     rowSummary.nSegments > 0,
                  "");
 
     const PipelineOutput noTracks = runPipeline(queue, hits, tracks, {}, settings);
@@ -1710,12 +1667,11 @@ int main() {
     std::cout << "\n";
     for (auto const& label : summary.pcaFailures)
       std::cout << "  closest approach failed: " << label << "\n";
-    std::cout << "  with the closest approach from the pixel tracks' state, over the two orders: " << switchSummary.nOk
-              << " kOk fits, " << switchSummary.nValid << " valid rows, " << switchSummary.nNonFinite << " kNonFinite, "
-              << switchSummary.nNotConverged << " kNotConverged, " << switchSummary.nChargeDiffers
-              << " valid rows whose q/pT sign differs from the stored state's charge, " << switchSummary.nSegments
-              << " pLS (" << switchSummary.nBLFCompared << " also pLS with the switch off, "
-              << switchSummary.nTypeChanged << " whose existence or type changed)\n";
+    std::cout << "  with the closest approach from the pixel tracks' state, over the two orders: " << rowSummary.nOk
+              << " kOk fits, " << rowSummary.nValid << " valid rows, " << rowSummary.nNonFinite << " kNonFinite, "
+              << rowSummary.nNotConverged << " kNotConverged, " << rowSummary.nChargeDiffers
+              << " valid rows whose q/pT sign differs from the stored state's charge, " << rowSummary.nSegments
+              << " pLS\n";
     failed = checks.report() || failed;
   }
   std::cout << (failed ? "FAILED" : "passed") << "\n";

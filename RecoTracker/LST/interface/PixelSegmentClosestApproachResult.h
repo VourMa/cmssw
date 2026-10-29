@@ -5,7 +5,7 @@
 
 namespace lst {
 
-  // The result of the closest-approach functions (lst::closestApproach and lst::closestApproachFromPixelTrack).
+  // The result of lst::closestApproachFromPixelTrack.
   // On a failure (status not kValid) the momentum, dxy, dz, ptErr, etaErr and the charge are zero.
   struct PixelSegmentClosestApproach {
     enum Status : uint8_t {

@@ -436,7 +436,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                          Counters* counters) {
     if (nTracks == 0)
       return;
-    // one track per thread: the closest approach keeps its 5x5 double matrices in registers and local memory
+    // one track per thread
     constexpr uint32_t kThreads = 64;
     alpaka::exec<Acc1D>(queue,
                         make_workdiv<Acc1D>(divide_up_by(nTracks, kThreads), kThreads),

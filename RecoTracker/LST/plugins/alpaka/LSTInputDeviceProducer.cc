@@ -57,7 +57,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ptCut_(iConfig.getParameter<double>("ptCut")),
           maxITHitsToDropOTHitsPurePLS_(iConfig.getParameter<int>("maxITHitsToDropOTHitsPurePLS")),
           produceSeeds_(iConfig.getParameter<bool>("produceSeeds")),
-          pcaFromPixelTrackState_(iConfig.getParameter<bool>("pcaFromPixelTrackState")),
           pixelTracksSoAToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracksSoA"))),
           pixelTracksToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
           pixelTrackIndexToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
@@ -79,6 +78,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           lstPixelTrackHitsPutToken_(produces()),
           seedsPutToken_(produceSeeds_ ? edm::EDPutTokenT<TrajectorySeedCollection>{produces()}
                                        : edm::EDPutTokenT<TrajectorySeedCollection>{}) {
+      // the closest approach is always taken from the pixel track's state
+      if (!iConfig.getParameter<bool>("pcaFromPixelTrackState"))
+        throw edm::Exception(edm::errors::Configuration)
+            << "LSTInputDeviceProducer: pcaFromPixelTrackState = False is not supported: the pLS closest approach is "
+               "always taken from the state of the pixel track in pixelTracksSoA";
       // the inner-tracker-only fit is compiled for kITFitHits hits only
       if (maxITHitsToDropOTHitsPurePLS_ > static_cast<int>(::lstInputDevice::kITFitHits))
         throw edm::Exception(edm::errors::Configuration)
@@ -111,11 +115,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "surface of its last hit with the propagator, or attached to it without propagation if the step fails");
       desc.add<edm::ESInputTag>("propagator", edm::ESInputTag("", "AnyDirectionAnalyticalPropagator"))
           ->setComment("the any-direction analytical propagator of the seeds; used only with produceSeeds");
-      desc.add<bool>("pcaFromPixelTrackState", false)
+      desc.add<bool>("pcaFromPixelTrackState", true)
           ->setComment(
-              "take the pLS closest-approach quantities (momentum, dxy, dz, ptErr, etaErr) from the pixel track's "
-              "state in pixelTracksSoA, without propagation, instead of propagating the fitted state at the last hit "
-              "to the beam line; the charge is the fitted state's in both cases");
+              "the pLS closest-approach quantities (momentum, dxy, dz, ptErr, etaErr) are taken from the pixel track's "
+              "state in pixelTracksSoA, without propagation; the charge is the fitted state's; must be True");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -140,8 +143,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                                 bField_,
                                                 pixelHits.nHits(),
                                                 static_cast<uint32_t>(caModuleStart.size() - 1),
-                                                static_cast<uint32_t>(std::max(maxITHitsToDropOTHitsPurePLS_, 0)),
-                                                pcaFromPixelTrackState_};
+                                                static_cast<uint32_t>(std::max(maxITHitsToDropOTHitsPurePLS_, 0))};
 
       edmIndex_.emplace(cms::alpakatools::make_host_buffer<int32_t[]>(queue, nTracks_));
       for (uint32_t track = 0; track < nTracks_; ++track)
@@ -321,7 +323,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const float ptCut_;
     const int maxITHitsToDropOTHitsPurePLS_;
     const bool produceSeeds_;
-    const bool pcaFromPixelTrackState_;
     const device::EDGetToken<reco::TracksSoACollection> pixelTracksSoAToken_;
     const edm::EDGetTokenT<::reco::TrackCollection> pixelTracksToken_;
     const edm::EDGetTokenT<std::vector<uint32_t>> pixelTrackIndexToken_;

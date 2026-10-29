@@ -59,10 +59,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
   // the global covariance of a hit computed on the host and in the kernel by the same float expression, possibly
   // contracted differently: a few float roundings
   constexpr double kHitCovariance = 1e-6;
-  // The closest approach of the same state computed twice, from rotated inputs or in two kernels whose float
-  // expressions are contracted differently: the tolerances of its host-device comparison
-  // (TrackingTools/PatternTools/test/alpaka/testBeamLineClosestApproach.dev.cc): positions to 10 host-precision units
-  // (here 1e-4 cm at |x| < 128 cm in float), momenta 5e-6 relative, errors 1e-3 relative.
+  // The closest approach of the same pixel-track row computed twice, from rotated inputs or in two kernels whose float
+  // expressions are contracted differently: positions to 1e-4 cm (at |x| < 128 cm in float), momenta 5e-6 relative,
+  // errors 1e-3 relative.
   constexpr double kPLSPosition = 1e-4;  // cm, dxy and dz
   constexpr double kPLSMomentum = 5e-6;  // relative
   constexpr double kPLSError = 1e-3;     // relative, ptErr and etaErr
@@ -131,6 +130,40 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
     uint8_t hasEdmTrack;
     Settings settings;
   };
+
+  // A one-row stand-in for the view of the pixel-track SoA that the closest approach reads, for the tracks that the
+  // test kernels fit from synthetic hits and that have no pixel-track row: the state at the beam spot of a pixel
+  // track whose fit agreed with the Broken Line Fit state, (phi, tip = 0, q/pT = kappa / B, cot(theta), zip = 0), with
+  // var(q/pT) = var(kappa) / B^2, no covariance with cot(theta) and var(cot(theta)) of the state. Only the elements
+  // that lst::closestApproachFromPixelTrack reads are set.
+  struct StatePixelTrack {
+    float state[5];
+    float covariance[15];
+
+    struct Elements {
+      float const* values;
+      ALPAKA_FN_HOST_ACC float operator()(int k) const { return values[k]; }
+    };
+    struct Row {
+      StatePixelTrack const* track;
+      ALPAKA_FN_HOST_ACC Elements state() const { return {track->state}; }
+      ALPAKA_FN_HOST_ACC Elements covariance() const { return {track->covariance}; }
+    };
+    ALPAKA_FN_HOST_ACC Row operator[](int32_t) const { return {this}; }
+  };
+
+  ALPAKA_FN_HOST_ACC inline StatePixelTrack pixelTrackOfState(::lst::BLFStateRow const& row, float bField) {
+    StatePixelTrack track{};
+    track.state[0] = row.phi;
+    track.state[1] = 0.f;
+    track.state[2] = row.kappa / bField;
+    track.state[3] = row.cotTheta;
+    track.state[4] = 0.f;
+    track.covariance[9] = row.covCircle[5] / (bField * bField);
+    track.covariance[10] = 0.f;
+    track.covariance[12] = row.covLine[0];
+    return track;
+  }
 
   struct TestOutput {
     FitInput input;
@@ -205,7 +238,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDeviceTest {
         if (preparation.itFit)
           fit::fitState<kITFitHits>(acc, out.input.itHits, bField, out.itState, work);
         if (out.state.status == static_cast<uint8_t>(SeedStateStatus::kOk))
-          fit::makePixelSegment(out.state, track.settings, out.candidate);
+          fit::makePixelSegment(
+              out.state, pixelTrackOfState(out.state.row, track.settings.bField), 0, track.settings, out.candidate);
       }
     }
   };

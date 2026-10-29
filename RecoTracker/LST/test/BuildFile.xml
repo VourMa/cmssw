@@ -41,30 +41,7 @@
   <use name="RecoTracker/LSTCore"/>
 </bin>
 
-<bin file="testPixelSegmentClosestApproach.cc" name="testPixelSegmentClosestApproach">
-  <use name="catch2"/>
-  <use name="alpaka"/>
-  <use name="DataFormats/BeamSpot"/>
-  <use name="DataFormats/GeometryVector"/>
-  <use name="HeterogeneousCore/AlpakaInterface"/>
-  <use name="MagneticField/Engine"/>
-  <use name="MagneticField/UniformEngine"/>
-  <use name="RecoTracker/LST"/>
-  <use name="RecoTracker/LSTCore"/>
-  <use name="TrackingTools/AnalyticalJacobians"/>
-  <use name="TrackingTools/PatternTools"/>
-  <use name="TrackingTools/TrajectoryParametrization"/>
-  <use name="TrackingTools/TrajectoryState"/>
-</bin>
 
-<bin file="alpaka/testPixelSegmentClosestApproach.dev.cc" name="testPixelSegmentClosestApproachDevice">
-  <use name="alpaka"/>
-  <use name="FWCore/Utilities"/>
-  <use name="HeterogeneousCore/AlpakaInterface"/>
-  <use name="RecoTracker/LST"/>
-  <use name="RecoTracker/LSTCore"/>
-  <flags ALPAKA_BACKENDS="1"/>
-</bin>
 
 <!-- the closest approach from the pixel-track state, on SoA rows built in the test -->
 <bin file="alpaka/testPixelSegmentClosestApproachFromPixelTrack.dev.cc" name="testPixelSegmentClosestApproachFromPixelTrack">
@@ -80,17 +57,6 @@
 </bin>
 
 <!-- the two closest-approach functions on the same noiseless helices -->
-<bin file="alpaka/testPixelSegmentClosestApproachPaths.dev.cc" name="testPixelSegmentClosestApproachPaths">
-  <use name="alpaka"/>
-  <use name="eigen"/>
-  <use name="DataFormats/Portable"/>
-  <use name="DataFormats/TrackSoA"/>
-  <use name="FWCore/Utilities"/>
-  <use name="HeterogeneousCore/AlpakaInterface"/>
-  <use name="RecoTracker/LST"/>
-  <use name="RecoTracker/LSTCore"/>
-  <flags ALPAKA_BACKENDS="1"/>
-</bin>
 
 <!-- the closest approach from the pixel-track state against the reco::Track that the release makes from the same row -->
 <bin file="testPixelSegmentClosestApproachFromPixelTrackVsRecoTrack.cc" name="testPixelSegmentClosestApproachFromPixelTrackVsRecoTrack">

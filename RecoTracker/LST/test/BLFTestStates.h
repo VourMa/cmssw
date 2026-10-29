@@ -7,11 +7,11 @@
 #include <random>
 #include <vector>
 
-#include "RecoTracker/LST/interface/PixelSegmentClosestApproach.h"
+#include "RecoTracker/LSTCore/interface/SeedStateFitTypes.h"
 
-// Random Broken Line Fit states for the closest-approach tests: noiseless helices in a uniform 3.8 T field from a
-// vertex near a tilted beam line, the stored float state taken at a point of the helix (the last hit), with
-// positive-definite covariance blocks of the size the fit gives. Plain types only, shared by the host and the
+// Random Broken Line Fit states for the unit tests of the device LST input: noiseless helices in a uniform 3.8 T
+// field from a vertex near a tilted beam line, the stored float state taken at a point of the helix (the last hit),
+// with positive-definite covariance blocks of the size the fit gives. Plain types only, shared by the host and the
 // device tests.
 namespace blfTestStates {
 
@@ -24,7 +24,6 @@ namespace blfTestStates {
 
   struct TestState {
     lst::BLFStateRow row;
-    beamLineClosestApproach::BeamLine beamLine;
     // the generating helix in double: vertex, momentum azimuth there, pT, cot, charge, and the transverse arc length
     // from the vertex to the state point
     double vertex[3];
@@ -50,9 +49,7 @@ namespace blfTestStates {
   // the transverse turning angle of the generated helix from its vertex to the state point, rad
   inline double turnAngle(TestState const& state, double bField) { return bField / state.pt * state.arcToHit; }
 
-  // The tests assert only for states whose turning angle (see turnAngle) is at most this value. The Newton search of
-  // the closest approach starts at the helix phase of the state point (as the release's TSCBLBuilderNoMaterial does)
-  // and can converge to the far side of the circle, or not converge, beyond about 1 rad of turn. Pixel-track states in
+  // The tests assert only for states whose turning angle (see turnAngle) is at most this value. Pixel-track states in
   // the Phase-2 HLT sit on the last pixel-track hit, in the pixel detector or the innermost outer-tracker layers,
   // where pLS above the pT cut turn by well under 1 rad; the cut at 0.9 rad keeps a margin. States beyond this angle
   // are still generated, and only counted and printed.
@@ -99,7 +96,6 @@ namespace blfTestStates {
       const float beamX = 0.4 * uniform(engine) - 0.2, beamY = 0.4 * uniform(engine) - 0.2;
       const float beamZ = 10. * uniform(engine) - 5.;
       const float slopeX = 2.e-3 * uniform(engine) - 1.e-3, slopeY = 2.e-3 * uniform(engine) - 1.e-3;
-      state.beamLine = {{beamX, beamY, beamZ}, {slopeX, slopeY, 1.f}};
       state.prompt = uniform(engine) < 0.75;
       const double offset = state.prompt ? 0.05 : 2.;
       const double alongLine = 30. * uniform(engine) - 15.;

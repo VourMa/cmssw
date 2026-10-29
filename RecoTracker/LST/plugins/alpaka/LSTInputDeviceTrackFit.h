@@ -10,7 +10,6 @@
 #include <alpaka/alpaka.hpp>
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
-#include "RecoTracker/LST/interface/PixelSegmentClosestApproach.h"
 #include "RecoTracker/LST/interface/PixelSegmentClosestApproachFromPixelTrack.h"
 #include "RecoTracker/LSTCore/interface/Common.h"
 #include "RecoTracker/LSTCore/interface/OTHitCovariance.h"
@@ -216,33 +215,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     candidate.deltaPhi = deltaPhi;
   }
 
-  // The pLS of a full state of status kOk with the closest approach from lst::closestApproach: the stored state
-  // propagated to the beam line in the uniform field of the fit. settings.pcaFromPixelTrackState is not read.
-  ALPAKA_FN_ACC ALPAKA_FN_INLINE void makePixelSegment(FittedState const& state,
-                                                       Settings const& settings,
-                                                       PixelSegmentCandidate& candidate) {
-    const beamLineClosestApproach::BeamLine beamLine{{settings.beamSpotX, settings.beamSpotY, settings.beamSpotZ},
-                                                     {settings.beamSlopeX, settings.beamSlopeY, 1.f}};
-    makePixelSegment(
-        state, ::lst::closestApproach(state.row, ::lst::UniformField(settings.bField), beamLine), settings, candidate);
-  }
-
-  // The pLS of a full state of status kOk of pixel track `track` of the pixel-track SoA view tracks: with
-  // settings.pcaFromPixelTrackState, the closest approach from lst::closestApproachFromPixelTrack, the pixel track's
-  // state in tracks with the charge of the stored state; otherwise from lst::closestApproach, as above.
+  // The pLS of a full state of status kOk of pixel track `track` of the pixel-track SoA view tracks: the closest
+  // approach from lst::closestApproachFromPixelTrack, the pixel track's state in tracks with the charge of the stored
+  // state.
   template <typename TrackView>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void makePixelSegment(FittedState const& state,
                                                        TrackView const& tracks,
                                                        uint32_t track,
                                                        Settings const& settings,
                                                        PixelSegmentCandidate& candidate) {
-    if (settings.pcaFromPixelTrackState)
-      makePixelSegment(state,
-                       ::lst::closestApproachFromPixelTrack(tracks, track, settings.bField, state.row.charge),
-                       settings,
-                       candidate);
-    else
-      makePixelSegment(state, settings, candidate);
+    makePixelSegment(state,
+                     ::lst::closestApproachFromPixelTrack(tracks, track, settings.bField, state.row.charge),
+                     settings,
+                     candidate);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice
