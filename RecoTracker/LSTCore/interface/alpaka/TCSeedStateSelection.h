@@ -360,12 +360,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // - one more: the hit at the smallest transverse separation from the previous hit is dropped, as the hit that adds
   //   the least to the circle fit; never a pixel hit, and never the outermost hit, on which the state must sit (a seed
   //   puts its state on its last hit); without such a hit, the stride below;
-  // - more: kMaxFitHits by strideKeepingPixels.
+  // - more: the fit size by strideKeepingPixels.
+  // With the cap maxFitHits (isFitHitsCap), the fit size is that of fitSize(n, maxFitHits): above the cap, the same
+  // rules with maxFitHits as the largest fit size.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void chooseFitHits(InputHits const& input,
                                                     Collected const& collected,
-                                                    Selection& selection) {
+                                                    Selection& selection,
+                                                    uint32_t maxFitHits = kMaxFitHits) {
     const uint32_t n = collected.n;
-    const uint32_t nFit = fitSize(n);
+    const uint32_t nFit = fitSize(n, maxFitHits);
     selection.nCollected = n;
     selection.nFit = nFit;
     if (nFit == 0)
@@ -456,7 +459,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
   // The work of the prepare kernel for one track candidate; fitBothHitsOfOTModules and combineSensors as in
   // collectHits. records: if not null, the strip-rule records of the hits of the fit (fillStripRuleRecords), with the
-  // partners of combineSensors.
+  // partners of combineSensors. maxFitHits: the cap of the fit size (chooseFitHits).
   ALPAKA_FN_ACC ALPAKA_FN_INLINE Preparation prepareCandidate(InputHits const& input,
                                                               ::lst::Params_TC::ArrayUxHits const& slots,
                                                               ::lst::LSTObjType type,
@@ -466,7 +469,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                               FitInput& fitInput,
                                                               ::lst::FittedState& state,
                                                               bool combineSensors = false,
-                                                              StripRuleRecords* records = nullptr) {
+                                                              StripRuleRecords* records = nullptr,
+                                                              uint32_t maxFitHits = kMaxFitHits) {
     collected.n = 0;
     selection.nCollected = 0;
     selection.nFit = 0;
@@ -476,7 +480,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     }
     collectHits(input, slots, usesPixelSlots(type), fitBothHitsOfOTModules, collected, combineSensors);
     sortInsideOut(collected);
-    chooseFitHits(input, collected, selection);
+    chooseFitHits(input, collected, selection, maxFitHits);
     if (selection.nFit == 0) {
       setUnfit(state, ::lst::kInvalidU32Idx);
       return Preparation::kTooFewHits;

@@ -98,7 +98,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                                     FittedState* states,
                                     FittedState* itStates,
                                     uint32_t* lists,
-                                    Counters* counters) const {
+                                    Counters* counters,
+                                    uint32_t maxFitHits) const {
         auto const trackView = tracks.tracks();
         auto const trackHits = tracks.trackHits();
         for (uint32_t track : uniform_elements(acc, nTracks)) {
@@ -123,8 +124,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                                                          ::lst::OTHitCovarianceInputs{otRecHits, otModules},
                                                          pixelModules,
                                                          settings};
-          const TrackPreparation preparation = prepareTrack(
-              hits, nHits, settings.maxITHitsToDropOTHits, inputs[track], candidate, states[track], itStates[track]);
+          const TrackPreparation preparation = prepareTrack(hits,
+                                                            nHits,
+                                                            settings.maxITHitsToDropOTHits,
+                                                            inputs[track],
+                                                            candidate,
+                                                            states[track],
+                                                            itStates[track],
+                                                            maxFitHits);
           const uint32_t list = fitList(preparation.nFit);
           lists[list * nTracks + alpaka::atomicAdd(acc, &counters->listSize[list], 1u, alpaka::hierarchy::Blocks{})] =
               track;
@@ -445,7 +452,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                      FittedState* states,
                      FittedState* itStates,
                      uint32_t* lists,
-                     Counters* counters) {
+                     Counters* counters,
+                     uint32_t maxFitHits) {
     if (nTracks == 0)
       return;
     constexpr uint32_t kThreads = 64;
@@ -467,7 +475,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                         states,
                         itStates,
                         lists,
-                        counters);
+                        counters,
+                        maxFitHits);
   }
 
   void fitAllTracks(Queue& queue,
@@ -480,7 +489,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     FittedState* itStates,
                     bool fitCorrections,
                     ::lst::FitCorrectionMaps const& maps,
-                    bool fitAllSizesInOneLaunch) {
+                    bool fitAllSizesInOneLaunch,
+                    uint32_t maxFitHits) {
     // The precomputed material walk: the moments of every gap of every fit, in a buffer of the event that is freed in
     // queue order after the fits that read it. One thread per gap. The gap kernel is compiled with either setting of
     // brokenline::kOuterPrecomputedWalk and launched only with true.
@@ -502,21 +512,29 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     double const* gaps = gapMoments ? gapMoments->data() : nullptr;
     if (fitAllSizesInOneLaunch) {
       if (fitCorrections)
-        fitTracksOfAllSizes<true>(queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gaps);
+        fitTracksOfAllSizes<true>(
+            queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gaps, maxFitHits);
       else
-        fitTracksOfAllSizes<false>(queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gaps);
+        fitTracksOfAllSizes<false>(
+            queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gaps, maxFitHits);
       return;
     }
     fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates, fitCorrections, maps, gaps);
     fitTracks<4>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
     fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
-    fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
-    fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
-    fitTracks<12>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
-    fitTracks<14>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    // the lists of the sizes above the cap are empty: their launches are skipped
+    if (maxFitHits >= 8)
+      fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    if (maxFitHits >= 10)
+      fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    if (maxFitHits >= 12)
+      fitTracks<12>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    if (maxFitHits >= 14)
+      fitTracks<14>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
     static_assert(::lstInputDevice::kNumFitSizes == 6 && ::lstInputDevice::kMinFitHits == 4 &&
-                      ::lstInputDevice::kMaxFitHits == 14,
-                  "one fitTracks call and one compilation unit per fit size");
+                      ::lstInputDevice::kMaxFitHits == 14 && ::lstInputDevice::kMinFitHitsCap == 6,
+                  "one fitTracks call and one compilation unit per fit size, those not above the smallest cap always "
+                  "launched");
   }
 
   void makePixelSegments(Queue& queue,

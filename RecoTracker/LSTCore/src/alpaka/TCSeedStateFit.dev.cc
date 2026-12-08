@@ -23,7 +23,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
     // one thread per track candidate: prepareCandidate, then its entry in the list of its fit size or the counter of
     // why it is not fitted; with a strip rule on (stripRules not null), also the candidate's strip-rule records, with
-    // the partners of combineSensors
+    // the partners of combineSensors; the fit sizes capped at maxFitHits
     struct PrepareFitsKernel {
       ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                     ::lst::LSTInputConstView input,
@@ -36,7 +36,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                     Counters* counters,
                                     bool fitBothHitsOfOTModules,
                                     bool combineSensors,
-                                    StripRuleRecords* stripRules) const {
+                                    StripRuleRecords* stripRules,
+                                    uint32_t maxFitHits) const {
         const InputHits inputHits{input.hits(), input.hitsIT(), input.pixelSeeds(), input.hits().nHitsOT(), otHits};
         for (uint32_t candidate : cms::alpakatools::uniform_elements(acc, nTCs)) {
           Collected collected;
@@ -50,7 +51,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                            inputs[candidate],
                                                            states[candidate],
                                                            combineSensors,
-                                                           stripRules != nullptr ? stripRules + candidate : nullptr);
+                                                           stripRules != nullptr ? stripRules + candidate : nullptr,
+                                                           maxFitHits);
           if (preparation == Preparation::kPLS) {
             alpaka::atomicAdd(acc, &counters->nNotFittedPLS, 1u, alpaka::hierarchy::Blocks{});
           } else if (preparation == Preparation::kTooFewHits) {
@@ -175,7 +177,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                    uint32_t nTCs,
                    Scratch const& scratch,
                    bool fitBothHitsOfOTModules,
-                   StripRuleOptions const& stripRules) {
+                   StripRuleOptions const& stripRules,
+                   uint32_t maxFitHits) {
     if (nTCs == 0)
       return;
     // one track candidate per thread, with its collected hits in local memory
@@ -193,7 +196,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                         scratch.counters,
                         fitBothHitsOfOTModules,
                         stripRules.partners,
-                        stripRules.any() ? scratch.stripRules : nullptr);
+                        stripRules.any() ? scratch.stripRules : nullptr,
+                        maxFitHits);
   }
 
   void fillSeedStates(Queue& queue,
@@ -229,10 +233,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      ::lst::FitCorrectionMaps const& maps,
                      bool fitBothHitsOfOTModules,
                      StripRuleOptions const& stripRules,
-                     bool fitAllSizesInOneLaunch) {
+                     bool fitAllSizesInOneLaunch,
+                     uint32_t maxFitHits) {
     auto counters = cms::alpakatools::make_device_view(queue, *scratch.counters);
     alpaka::memset(queue, counters, 0);
-    prepareFits(queue, input, otHits, candidates, nTCs, scratch, fitBothHitsOfOTModules, stripRules);
+    prepareFits(queue, input, otHits, candidates, nTCs, scratch, fitBothHitsOfOTModules, stripRules, maxFitHits);
     // The precomputed material walk: the moments of every gap of every fit, in a buffer of the event that is freed in
     // queue order after the fits that read it. One thread per gap. The gap kernel is compiled with either setting of
     // brokenline::kOuterPrecomputedWalk and launched only with true.
@@ -255,21 +260,28 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     double const* gaps = gapMoments ? gapMoments->data() : nullptr;
     if (fitAllSizesInOneLaunch) {
       if (fitCorrections && stripRules.any())
-        fitCandidatesOfAllSizes<true, true>(queue, input.hits(), nTCs, scratch, maps, gaps, stripRules.move);
+        fitCandidatesOfAllSizes<true, true>(
+            queue, input.hits(), nTCs, scratch, maps, gaps, stripRules.move, maxFitHits);
       else if (fitCorrections)
-        fitCandidatesOfAllSizes<true, false>(queue, input.hits(), nTCs, scratch, maps, gaps, false);
+        fitCandidatesOfAllSizes<true, false>(queue, input.hits(), nTCs, scratch, maps, gaps, false, maxFitHits);
       else
-        fitCandidatesOfAllSizes<false, false>(queue, input.hits(), nTCs, scratch, maps, gaps, false);
+        fitCandidatesOfAllSizes<false, false>(queue, input.hits(), nTCs, scratch, maps, gaps, false, maxFitHits);
     } else {
-      fitCandidates<14>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-      fitCandidates<12>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-      fitCandidates<10>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-      fitCandidates<8>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      // the lists of the sizes above the cap are empty: their launches are skipped
+      if (maxFitHits >= 14)
+        fitCandidates<14>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      if (maxFitHits >= 12)
+        fitCandidates<12>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      if (maxFitHits >= 10)
+        fitCandidates<10>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      if (maxFitHits >= 8)
+        fitCandidates<8>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
       fitCandidates<6>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
       fitCandidates<5>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
     }
-    static_assert(kNumFitSizes == 6 && kMaxFitHits == 14 && kMinFitHits == 5,
-                  "one fitCandidates call and one compilation unit per fit size");
+    static_assert(kNumFitSizes == 6 && kMaxFitHits == 14 && kMinFitHits == 5 && kMinFitHitsCap == 6,
+                  "one fitCandidates call and one compilation unit per fit size, those not above the smallest cap "
+                  "always launched");
     fillSeedStates(queue, input.hits(), candidates, nTCs, seedStates, scratch, fitCorrections);
   }
 

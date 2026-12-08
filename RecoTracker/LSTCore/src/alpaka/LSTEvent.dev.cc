@@ -2430,7 +2430,8 @@ void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits,
                                bool fitBothHitsOfOTModules,
                                bool moveOTHitsAlongStrips,
                                bool combineOTModuleSensors,
-                               bool fitAllSizesInOneLaunch) {
+                               bool fitAllSizesInOneLaunch,
+                               uint32_t maxFitHits) {
   // one row per track candidate, in track-candidate order
   const unsigned int nTCs = std::min<unsigned int>(getNumberOfTrackCandidates(), trackCandidatesBaseDC_->size());
   tcSeedStatesDC_.emplace(queue_, nTCs, nTCs);
@@ -2473,7 +2474,8 @@ void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits,
                              fitCorrectionMaps != nullptr ? *fitCorrectionMaps : ::lst::FitCorrectionMaps{},
                              fitBothHitsOfOTModules,
                              stripRules,
-                             fitAllSizesInOneLaunch);
+                             fitAllSizesInOneLaunch,
+                             maxFitHits);
 }
 
 std::unique_ptr<TCSeedStatesDeviceCollection> LSTEvent::releaseTCSeedStatesDeviceCollection() {

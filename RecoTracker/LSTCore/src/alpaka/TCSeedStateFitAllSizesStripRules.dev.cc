@@ -13,7 +13,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                     Scratch const& scratch,
                                                     ::lst::FitCorrectionMaps const& maps,
                                                     double const* gapMoments,
-                                                    bool moveHits);
+                                                    bool moveHits,
+                                                    uint32_t maxFitHits);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState
 

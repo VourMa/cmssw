@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <utility>
 
 #include <alpaka/alpaka.hpp>
@@ -275,7 +276,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     }
   };
 
-  // the launch of FitTracksOfAllSizesKernel over the sizes kSizes
+  // The launch of FitTracksOfAllSizesKernel over the sizes kSizes, without the blocks of the sizes above maxFitHits:
+  // kSizes increase, so those are the last blocks, and the other blocks keep their sizes.
   template <bool kCorrections, uint32_t... kSizes>
   void launchFitsOfAllSizes(Queue& queue,
                             uint32_t nTracks,
@@ -287,9 +289,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                             FittedState* itStates,
                             ::lst::FitCorrectionMaps const& maps,
                             double const* gapMoments,
+                            uint32_t maxFitHits,
                             std::integer_sequence<uint32_t, kSizes...>) {
     using ::ALPAKA_ACCELERATOR_NAMESPACE::lst::fitThreadsPerBlock;
-    const uint32_t nBlocks = (cms::alpakatools::divide_up_by(nTracks, fitThreadsPerBlock<kSizes>()) + ...);
+    constexpr uint32_t kSizeList[] = {kSizes...};
+    static_assert(std::is_sorted(std::begin(kSizeList), std::end(kSizeList)),
+                  "the sizes above the cap are the last ones");
+    const uint32_t nBlocks =
+        ((kSizes > maxFitHits ? 0 : cms::alpakatools::divide_up_by(nTracks, fitThreadsPerBlock<kSizes>())) + ...);
     constexpr uint32_t kThreads = std::max({fitThreadsPerBlock<kSizes>()...});
     alpaka::exec<Acc1D>(queue,
                         cms::alpakatools::make_workdiv<Acc1D>(nBlocks, kThreads),
@@ -315,14 +322,25 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                            FittedState* states,
                            FittedState* itStates,
                            ::lst::FitCorrectionMaps const& maps,
-                           double const* gapMoments) {
+                           double const* gapMoments,
+                           uint32_t maxFitHits) {
     static_assert(::lstInputDevice::kITFitHits == 3 && ::lstInputDevice::kNumFitSizes == 6 &&
                       ::lstInputDevice::kMinFitHits == 4 && ::lstInputDevice::kMaxFitHits == 14,
                   "FitSizesInLaunchOrder lists the inner-tracker-only fit and every fit size");
     if (nTracks == 0)
       return;
-    launchFitsOfAllSizes<kCorrections>(
-        queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gapMoments, FitSizesInLaunchOrder{});
+    launchFitsOfAllSizes<kCorrections>(queue,
+                                       nTracks,
+                                       inputs,
+                                       bField,
+                                       lists,
+                                       counters,
+                                       states,
+                                       itStates,
+                                       maps,
+                                       gapMoments,
+                                       maxFitHits,
+                                       FitSizesInLaunchOrder{});
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice

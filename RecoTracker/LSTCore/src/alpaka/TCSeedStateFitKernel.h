@@ -228,6 +228,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // blocks of the launch of N hits, computed as fitCandidates<N> computes it), the work of that block of
   // FitCandidatesKernel<N, kCorrections, kStripRules>, with the same entries, threads and lanes, and true; else
   // `block` less the blocks of N hits, and false. scratch: at least kFitSlots<N> lanes of the fit scratch of N hits.
+  // A size above the cap maxFitHits, whose list is empty, has no blocks.
   template <uint32_t N, bool kCorrections, bool kStripRules>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE bool fitBlockOfSize(Acc1D const& acc,
                                                      uint32_t& block,
@@ -241,13 +242,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                      double const* gapMoments,
                                                      StripRuleRecords* stripRules,
                                                      bool moveHits,
-                                                     double* scratch) {
+                                                     double* scratch,
+                                                     uint32_t maxFitHits) {
     static_assert(fitSize(N) == N, "a fit size");
     static_assert(!kCorrections || N <= uint32_t(brokenline::kOuterPivotMaxNodes),
                   "the pivot test of the fits with the corrections is counted for kOuterPivotMaxNodes hits");
     static_assert(!kStripRules || N <= kMaxFitHits, "the strip-rule records hold kMaxFitHits hits");
     constexpr uint32_t kThreads = fitThreadsPerBlock<N>();
-    const uint32_t nBlocks = cms::alpakatools::divide_up_by(nTCs, kThreads);
+    const uint32_t nBlocks = N > maxFitHits ? 0 : cms::alpakatools::divide_up_by(nTCs, kThreads);
     if (block >= nBlocks) {
       block -= nBlocks;
       return false;
@@ -281,7 +283,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // kStripRules> (fitBlockOfSize), so that the fits of all sizes run at the same time instead of one launch after the
   // other. The blocks have the threads of the largest size; a block of N hits uses its first fitThreadsPerBlock<N>()
   // threads, with one block-shared scratch of the largest of the sizes' block scratches. Same fits, same lanes and same
-  // inputs per candidate as the per-size kernels, so the same states and counters.
+  // inputs per candidate as the per-size kernels, so the same states and counters. The sizes above the cap maxFitHits
+  // have no blocks.
   template <bool kCorrections, bool kStripRules, uint32_t... kSizes>
   struct FitCandidatesOfAllSizesKernel {
     static_assert(!kStripRules || kCorrections, "the strip rules run only in the fit with the corrections");
@@ -295,7 +298,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                   ::lst::FitCorrectionMaps maps,
                                   double const* gapMoments,
                                   StripRuleRecords* stripRules,
-                                  bool moveHits) const {
+                                  bool moveHits,
+                                  uint32_t maxFitHits) const {
       constexpr uint32_t kScratch = std::max({kFitSlots<kSizes> * uint32_t(brokenline::kFitScratchDoubles<kSizes>)...});
       static_assert(kScratch * sizeof(double) <= kFitSharedBytesGPU && kScratch * sizeof(double) <= kFitSharedBytesCPU,
                     "the fit scratches of a block must fit in its static shared memory on every backend (alpaka "
@@ -316,12 +320,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                                gapMoments,
                                                                stripRules,
                                                                moveHits,
-                                                               scratch) ||
+                                                               scratch,
+                                                               maxFitHits) ||
              ...);
     }
   };
 
-  // the launch of FitCandidatesOfAllSizesKernel over the sizes kSizes
+  // the launch of FitCandidatesOfAllSizesKernel over the sizes kSizes, without blocks for the sizes above maxFitHits
   template <bool kCorrections, bool kStripRules, uint32_t... kSizes>
   void launchFitsOfAllSizes(Queue& queue,
                             ::lst::HitsBaseConst hits,
@@ -330,8 +335,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                             ::lst::FitCorrectionMaps const& maps,
                             double const* gapMoments,
                             bool moveHits,
+                            uint32_t maxFitHits,
                             std::integer_sequence<uint32_t, kSizes...>) {
-    const uint32_t nBlocks = (cms::alpakatools::divide_up_by(nTCs, fitThreadsPerBlock<kSizes>()) + ...);
+    const uint32_t nBlocks =
+        ((kSizes > maxFitHits ? 0 : cms::alpakatools::divide_up_by(nTCs, fitThreadsPerBlock<kSizes>())) + ...);
     constexpr uint32_t kThreads = std::max({fitThreadsPerBlock<kSizes>()...});
     alpaka::exec<Acc1D>(queue,
                         cms::alpakatools::make_workdiv<Acc1D>(nBlocks, kThreads),
@@ -345,7 +352,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                         maps,
                         gapMoments,
                         kStripRules ? scratch.stripRules : nullptr,
-                        kStripRules && moveHits);
+                        kStripRules && moveHits,
+                        maxFitHits);
   }
 
   template <bool kCorrections, bool kStripRules>
@@ -355,13 +363,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                Scratch const& scratch,
                                ::lst::FitCorrectionMaps const& maps,
                                double const* gapMoments,
-                               bool moveHits) {
+                               bool moveHits,
+                               uint32_t maxFitHits) {
     static_assert(kNumFitSizes == 6 && kMaxFitHits == 14 && kMinFitHits == 5,
                   "FitSizesInLaunchOrder lists every fit size");
     if (nTCs == 0)
       return;
     launchFitsOfAllSizes<kCorrections, kStripRules>(
-        queue, hits, nTCs, scratch, maps, gapMoments, moveHits, FitSizesInLaunchOrder{});
+        queue, hits, nTCs, scratch, maps, gapMoments, moveHits, maxFitHits, FitSizesInLaunchOrder{});
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState

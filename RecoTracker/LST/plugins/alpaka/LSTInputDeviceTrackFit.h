@@ -87,6 +87,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
   }
   static_assert(fitSizesAreFixedPoints(), "nFitHits maps each fit size, and the hit count above it, to the fit size");
 
+  // the number of hits of the full fit of a track of nHits hits with the cap maxFitHits (an isFitHitsCap value): the
+  // fit size of min(nHits, maxFitHits), so that a track with more hits is fitted with maxFitHits of them, at
+  // fitHitPositions as above kMaxFitHits, and one with at most maxFitHits hits as without the cap
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t nFitHits(uint32_t nHits, uint32_t maxFitHits) {
+    return nFitHits(nHits < maxFitHits ? nHits : maxFitHits);
+  }
+
+  static_assert(::lstInputDevice::kMinFitHitsCap >= kMinFitHits &&
+                    nFitHits(::lstInputDevice::kMinFitHitsCap) == ::lstInputDevice::kMinFitHitsCap,
+                "the caps are fit sizes");
+  static_assert(nFitHits(15, 10) == 10 && nFitHits(11, 10) == 10 && nFitHits(9, 10) == 8 &&
+                nFitHits(20, kMaxFitHits) == nFitHits(20));
+
   // The positions in a track of nHits hits of its nFit fitted hits, inside out, as the pixel-track fit takes them
   // (RecoTracker/PixelSeeding/plugins/alpaka/BrokenLineFit.h): a uniform stride of max(1, nHits / nFit) rounded to the
   // nearest hit, from the first hit, and the last hit forced as the last node.
@@ -101,7 +114,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
   }
 
   // The fits of a pixel track of nHits hits:
-  // - the hits of the full fit (nFitHits of them, at fitHitPositions) put into input.hits;
+  // - the hits of the full fit (nFitHits(nHits, maxFitHits) of them, at fitHitPositions) put into input.hits;
   // - for an inner-tracker-only candidate with kITFitHits inner-tracker hits, hits are put into input.itHits;
   // A track is an inner-tracker-only candidate when, as LSTOutputConverter decides the rebuild of a pLS seed
   // without its OT hits, its last hit is in the outer tracker and it has at most maxITHitsToDropOTHits
@@ -113,8 +126,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                                                                FitInput& input,
                                                                PixelSegmentCandidate& candidate,
                                                                FittedState& state,
-                                                               FittedState& itState) {
-    TrackPreparation result{nFitHits(nHits), 0, false, false};
+                                                               FittedState& itState,
+                                                               uint32_t maxFitHits = kMaxFitHits) {
+    TrackPreparation result{nFitHits(nHits, maxFitHits), 0, false, false};
     uint32_t positions[kMaxFitHits];
     fitHitPositions(nHits, result.nFit, positions);
 

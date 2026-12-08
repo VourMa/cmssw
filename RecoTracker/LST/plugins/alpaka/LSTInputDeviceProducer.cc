@@ -67,6 +67,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           produceSeeds_(iConfig.getParameter<bool>("produceSeeds")),
           useFitCorrections_(iConfig.getParameter<bool>("useFitCorrections")),
           fitAllSizesInOneLaunch_(iConfig.getParameter<bool>("fitAllSizesInOneLaunch")),
+          maxFitHits_(iConfig.getParameter<uint32_t>("maxFitHits")),
           pixelTracksSoAToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracksSoA"))),
           pixelTracksToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
           pixelTrackIndexToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
@@ -98,6 +99,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
             << "LSTInputDeviceProducer: maxITHitsToDropOTHitsPurePLS = " << maxITHitsToDropOTHitsPurePLS_
             << " is larger than the " << ::lstInputDevice::kITFitHits
             << " hits of the inner-tracker-only fit of the seeds rebuilt without their OT hits";
+      if (!::lstInputDevice::isFitHitsCap(maxFitHits_))
+        throw edm::Exception(edm::errors::Configuration)
+            << "LSTInputDeviceProducer: maxFitHits = " << maxFitHits_ << " is not one of the even fit sizes from "
+            << ::lstInputDevice::kMinFitHitsCap << " to " << ::lstInputDevice::kMaxFitHits << " of the pixel-track fit";
     }
 
     static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
@@ -141,6 +146,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "fit the pixel tracks of all fit sizes, and the inner-tracker-only fits, in one kernel launch instead of "
               "one launch per size: each per-size launch fills only a small part of a GPU and the launches run one "
               "after the other, so their latencies add; the states are the same");
+      desc.add<uint32_t>("maxFitHits", ::lstInputDevice::kMaxFitHits)
+          ->setComment(
+              "the largest number of hits of the full fit of a pixel track, an even number from 6 to 14 (14, the "
+              "default, is the largest fit size: no cap): a track with more hits is fitted with that many, taken as "
+              "above the largest fit size (a uniform stride from the first hit, the last hit kept, so that the state "
+              "sits on the same hit); a lower value saves the launches of the larger fit sizes, which run one after "
+              "the other on the GPU, at the cost of the hits left out of the fits above it");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -209,7 +221,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                     states_->data(),
                                     itStates_->data(),
                                     lists.data(),
-                                    counters_->data());
+                                    counters_->data(),
+                                    maxFitHits_);
       // The maps are device copies, const ES products; bFieldOrigin is the field of the fit, to which the field map is
       // normalized, as the pixel-track fit passes it.
       ::lst::FitCorrectionMaps maps;
@@ -228,7 +241,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                    itStates_->data(),
                                    useFitCorrections_,
                                    maps,
-                                   fitAllSizesInOneLaunch_);
+                                   fitAllSizesInOneLaunch_,
+                                   maxFitHits_);
       lstInputDevice::makePixelSegments(
           queue, pixelTracksSoA, nTracks_, settings, states_->data(), candidates_->data(), counters_->data());
 
@@ -386,6 +400,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool produceSeeds_;
     const bool useFitCorrections_;
     const bool fitAllSizesInOneLaunch_;
+    const uint32_t maxFitHits_;
     const device::EDGetToken<reco::TracksSoACollection> pixelTracksSoAToken_;
     const edm::EDGetTokenT<::reco::TrackCollection> pixelTracksToken_;
     const edm::EDGetTokenT<std::vector<uint32_t>> pixelTrackIndexToken_;

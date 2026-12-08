@@ -52,6 +52,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
   static_assert(fitSize(kMaxFitHits) == kMaxFitHits && fitSize(kMinFitHits) == kMinFitHits &&
                 fitSize(kMinFitHits - 1) == 0);
+
+  // The fits of at most maxFitHits hits: maxFitHits lowers the largest fit size, so that a track candidate with more
+  // selected hits is fitted with maxFitHits of them, taken by the rules above with maxFitHits in place of kMaxFitHits,
+  // and the fit sizes above it have no fits (their launches are skipped); a candidate with at most maxFitHits hits is
+  // fitted as without the cap. The caps are the even fit sizes from kMinFitHitsCap, which the pixel-track fit of the
+  // LST input has too, so that one value caps both fits; kMaxFitHits is no cap.
+  constexpr uint32_t kMinFitHitsCap = 6;
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr bool isFitHitsCap(uint32_t maxFitHits) {
+    return maxFitHits >= kMinFitHitsCap && maxFitHits <= kMaxFitHits && maxFitHits % 2 == 0 &&
+           fitSize(maxFitHits) == maxFitHits;
+  }
+
+  // the number of hits of the fit of nSelected selected hits with the cap maxFitHits (isFitHitsCap)
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitSize(uint32_t nSelected, uint32_t maxFitHits) {
+    return fitSize(nSelected < maxFitHits ? nSelected : maxFitHits);
+  }
+
+  static_assert(isFitHitsCap(kMaxFitHits) && isFitHitsCap(kMinFitHitsCap) && !isFitHitsCap(kMinFitHitsCap - 1) &&
+                !isFitHitsCap(kMinFitHits) && !isFitHitsCap(kMaxFitHits + 2));
+  static_assert(fitSize(15, 10) == 10 && fitSize(11, 10) == 10 && fitSize(10, 10) == 10 && fitSize(9, 10) == 8 &&
+                fitSize(20, kMaxFitHits) == fitSize(20) && fitSize(4, 6) == 0);
   static_assert(fitList(14) == 0 && fitList(12) == 1 && fitList(10) == 2 && fitList(8) == 3 && fitList(6) == 4 &&
                 fitList(5) == kNumFitSizes - 1);
 
@@ -104,7 +125,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // stripRules: the strip rules (StripRuleOptions), only with fitCorrections and, for partners, with
   // fitBothHitsOfOTModules; scratch.stripRules must then hold nTCs records.
   // fitAllSizesInOneLaunch: the fits of all sizes in one kernel launch (fitCandidatesOfAllSizes) instead of one launch
-  // per size (fitCandidates), with the same states and counters.
+  // per size (fitCandidates), with the same states and counters. maxFitHits: the cap of the fit size (isFitHitsCap;
+  // kMaxFitHits: none); the sizes above it are not launched, or get no blocks in the launch of all sizes.
   void fitSeedStates(Queue& queue,
                      ::lst::LSTInputConstView input,
                      ::lst::OTHitCovarianceInputs const& otHits,
@@ -116,13 +138,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      ::lst::FitCorrectionMaps const& maps = {},
                      bool fitBothHitsOfOTModules = true,
                      StripRuleOptions const& stripRules = {},
-                     bool fitAllSizesInOneLaunch = false);
+                     bool fitAllSizesInOneLaunch = false,
+                     uint32_t maxFitHits = kMaxFitHits);
 
   // The steps of fitSeedStates.
   // Per track candidate: the hit selection, the hits of its fit and its entry in the list of its fit size, or for a
   // candidate that is not fitted an unfit state and its counter. The counters must be zero. With a strip rule on, also
   // the strip-rule records of the fit hits into scratch.stripRules, and with stripRules.partners the selection with one
-  // node per double-sided OT module and its partner.
+  // node per double-sided OT module and its partner. The fit sizes capped at maxFitHits (isFitHitsCap).
   void prepareFits(Queue& queue,
                    ::lst::LSTInputConstView input,
                    ::lst::OTHitCovarianceInputs const& otHits,
@@ -130,7 +153,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                    uint32_t nTCs,
                    Scratch const& scratch,
                    bool fitBothHitsOfOTModules,
-                   StripRuleOptions const& stripRules = {});
+                   StripRuleOptions const& stripRules = {},
+                   uint32_t maxFitHits = kMaxFitHits);
 
   // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections; with the
   // fit corrections and the maps of `maps` if fitCorrections (the fit kernel of each setting is chosen at run time).
@@ -154,7 +178,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // the fits of the different sizes run at the same time instead of one launch after the other (each per-size launch
   // fills a small part of a GPU, and their latencies add). kCorrections: with the fit corrections and the maps of
   // `maps`, and gapMoments as fitCandidates; kStripRules (only with kCorrections): with the strip rules, the records of
-  // scratch.stripRules and moveHits (StripRuleOptions::move). One instantiation per compilation unit.
+  // scratch.stripRules and moveHits (StripRuleOptions::move). The sizes above maxFitHits get no blocks. One
+  // instantiation per compilation unit.
   template <bool kCorrections, bool kStripRules>
   void fitCandidatesOfAllSizes(Queue& queue,
                                ::lst::HitsBaseConst hits,
@@ -162,7 +187,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                Scratch const& scratch,
                                ::lst::FitCorrectionMaps const& maps,
                                double const* gapMoments,
-                               bool moveHits);
+                               bool moveHits,
+                               uint32_t maxFitHits);
 
   // The rows and the per-event scalars of the product; the scalar fitCorrections is 1 when the fits ran with the fit
   // corrections.
