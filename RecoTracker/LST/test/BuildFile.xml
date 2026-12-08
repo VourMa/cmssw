@@ -1,0 +1,354 @@
+<!-- in-job analyzers that check and dump the LST input chain and the LST input itself;
+     host-only, they read the host copies of SoA products -->
+<library file="LSTHitIndexChecker.cc LSTInputDumper.cc LSTUpstreamDumper.cc" name="RecoTrackerLSTTestPlugins">
+  <use name="root"/>
+  <use name="CommonTools/UtilAlgos"/>
+  <use name="DataFormats/BeamSpot"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/Phase2TrackerCluster"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/SiPixelCluster"/>
+  <use name="DataFormats/SiPixelDetId"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="DataFormats/TrackerCommon"/>
+  <use name="DataFormats/TrackerRecHit2D"/>
+  <use name="DataFormats/TrackingRecHitSoA"/>
+  <use name="DataFormats/TrackingRecHit"/>
+  <use name="DataFormats/TrajectorySeed"/>
+  <use name="DataFormats/TrajectoryState"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/ServiceRegistry"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/CommonTopologies"/>
+  <use name="Geometry/Records"/>
+  <use name="Geometry/TrackerGeometryBuilder"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
+  <!-- the shared seed function of the seeds from the stored states, for the checker's replay of the converter -->
+  <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
+  <use name="RecoLocalTracker/Records"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/MkFitCore"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/Records"/>
+  <use name="TrackingTools/TrajectoryState"/>
+  <flags EDM_PLUGIN="1"/>
+</library>
+
+<!-- the in-job dump of the BLF seed states of the LST input (the seed-state product): kept apart from the analyzers
+     above so that those still build on a branch without that product -->
+<library file="LSTSeedStateDumper.cc" name="RecoTrackerLSTTestSeedStatePlugins">
+  <use name="alpaka"/>
+  <use name="root"/>
+  <use name="CommonTools/UtilAlgos"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/TrackerRecHit2D"/>
+  <use name="DataFormats/TrackingRecHit"/>
+  <use name="DataFormats/TrajectorySeed"/>
+  <use name="DataFormats/TrajectoryState"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/ServiceRegistry"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/CommonTopologies"/>
+  <use name="Geometry/Records"/>
+  <use name="Geometry/TrackerGeometryBuilder"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/Records"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+  <flags EDM_PLUGIN="1"/>
+</library>
+
+<!-- the check of the track state of the seeds at their last hit against simulation truth: release headers only, so
+     that it builds on a branch without the seed-state product and on the other stacks -->
+<library file="LSTSeedStateTruth.cc" name="RecoTrackerLSTTestSeedTruthPlugins">
+  <use name="root"/>
+  <use name="CommonTools/UtilAlgos"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/DetId"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/SiPixelDetId"/>
+  <use name="DataFormats/TrackCandidate"/>
+  <use name="DataFormats/TrackerRecHit2D"/>
+  <use name="DataFormats/TrackingRecHit"/>
+  <use name="DataFormats/TrajectorySeed"/>
+  <use name="DataFormats/TrajectoryState"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/ServiceRegistry"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/CommonTopologies"/>
+  <use name="Geometry/Records"/>
+  <use name="Geometry/TrackerGeometryBuilder"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
+  <use name="SimDataFormats/Associations"/>
+  <use name="SimDataFormats/TrackingAnalysis"/>
+  <use name="SimDataFormats/TrackingHit"/>
+  <use name="SimGeneral/TrackingAnalysis"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+  <flags EDM_PLUGIN="1"/>
+</library>
+
+<!-- the DQM validation of the track state of trajectory seeds at their last hit against simulation truth, in the
+     conventions of the MultiTrackValidator, for any seed collections; release headers only, and the generic per-seed
+     truth header that the analyzer above uses too -->
+<library file="TrajectorySeedStateValidator.cc" name="RecoTrackerLSTTestTrajectorySeedStateValidationPlugins">
+  <use name="root"/>
+  <use name="DQMServices/Core"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/DetId"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/SiPixelDetId"/>
+  <use name="DataFormats/TrackerRecHit2D"/>
+  <use name="DataFormats/TrackingRecHit"/>
+  <use name="DataFormats/TrajectorySeed"/>
+  <use name="DataFormats/TrajectoryState"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/ServiceRegistry"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/CommonTopologies"/>
+  <use name="Geometry/Records"/>
+  <use name="Geometry/TrackerGeometryBuilder"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
+  <use name="SimDataFormats/Associations"/>
+  <use name="SimDataFormats/TrackingAnalysis"/>
+  <use name="SimDataFormats/TrackingHit"/>
+  <use name="SimGeneral/TrackingAnalysis"/>
+  <use name="SimTracker/Common"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+  <flags EDM_PLUGIN="1"/>
+</library>
+
+<!-- the old-against-new comparison of the outer-node Broken Line fits, before and after their port onto the band solver
+     and lane scratch of cms-sw#52511, on synthetic hit lists: serial backend only; the old header is vendored by
+     scripts/vendor-old-brokenline.sh into BrokenLineOuterOld.h. Header-only use of RecoTracker/LSTCore (fitState), so
+     that it builds while that package does not -->
+<bin file="alpaka/compareBrokenLineOuterOldNew.dev.cc" name="compareBrokenLineOuterOldNew">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/SoATemplate"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <flags ALPAKA_BACKENDS="serial"/>
+</bin>
+
+<!-- the same comparison without the contraction of a * b + c into fused multiply-adds, which GCC decides per inlined
+     instance (-ffp-contract=fast by default with -march=x86-64-v3): it separates what the port changes in the
+     arithmetic from what the compiler contracts differently in the old and the new code -->
+<bin file="alpaka/compareBrokenLineOuterOldNew.dev.cc" name="compareBrokenLineOuterOldNewNoContract">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/SoATemplate"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <flags ALPAKA_BACKENDS="serial"/>
+  <flags CXXFLAGS="-ffp-contract=off"/>
+</bin>
+
+<!-- the outer-node Broken Line fit with the fit corrections against a dense reference built from the same normal
+     matrices, and the off path against its code before the corrections: serial backend only. Header-only use of
+     RecoTracker/LSTCore (fitState) -->
+<bin file="alpaka/checkBrokenLineOuterCorrections.dev.cc" name="checkBrokenLineOuterCorrections">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/SoATemplate"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <flags ALPAKA_BACKENDS="serial"/>
+</bin>
+
+<!-- the same check without the contraction of a * b + c into fused multiply-adds, which GCC decides per inlined
+     instance: it separates the contractions from the arithmetic of the code -->
+<bin file="alpaka/checkBrokenLineOuterCorrections.dev.cc" name="checkBrokenLineOuterCorrectionsNoContract">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/SoATemplate"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <flags ALPAKA_BACKENDS="serial"/>
+  <flags CXXFLAGS="-ffp-contract=off"/>
+</bin>
+
+<!-- the unit tests of the Broken Line Fit seed states: the BLF-to-curvilinear Jacobian, the host seed from a BLF
+     state, the LST seed hit list, the pLS closest approach from the pixel-track state, the device LST input kernels
+     and pixel-track fit, and the track-candidate seed-state fit and selection -->
+<bin file="testBLFCurvilinearJacobian.cc" name="testBLFCurvilinearJacobian">
+  <use name="catch2"/>
+  <use name="alpaka"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/Math"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/UniformEngine"/>
+  <use name="RecoTracker/LST"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+</bin>
+
+<bin file="testBLFSeedFromState.cc" name="testBLFSeedFromState">
+  <use name="catch2"/>
+  <use name="alpaka"/>
+  <use name="DataFormats/DetId"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/TrackingRecHit"/>
+  <use name="DataFormats/TrajectorySeed"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/CommonTopologies"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/UniformEngine"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+  <use name="TrackingTools/TrajectoryState"/>
+</bin>
+
+<!-- the seed hit lists of LSTOutputConverter's seeds from the stored states, on synthetic hits -->
+<bin file="testLSTSeedHitList.cc" name="testLSTSeedHitList">
+  <use name="catch2"/>
+  <use name="alpaka"/>
+  <use name="Geometry/CommonTopologies"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/LSTCore"/>
+</bin>
+
+<!-- the closest approach from the pixel-track state, on SoA rows built in the test -->
+<bin file="alpaka/testPixelSegmentClosestApproachFromPixelTrack.dev.cc" name="testPixelSegmentClosestApproachFromPixelTrack">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
+
+<!-- the closest approach from the pixel-track state against the reco::Track that the release makes from the same row -->
+<bin file="testPixelSegmentClosestApproachFromPixelTrackVsRecoTrack.cc" name="testPixelSegmentClosestApproachFromPixelTrackVsRecoTrack">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="DataFormats/TrajectoryState"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/UniformEngine"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/PixelTrackFitting"/>
+  <use name="TrackingTools/AnalyticalJacobians"/>
+  <use name="TrackingTools/TrajectoryParametrization"/>
+</bin>
+
+<bin file="alpaka/testLSTInputDeviceTrackFit.dev.cc" name="testLSTInputDeviceTrackFit">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="DataFormats/TrackingRecHitSoA"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/PixelTrackFitting" source_only="1"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
+
+<!-- the kernels of the device LST input run end to end; their sources are compiled into the test -->
+<bin file="alpaka/testLSTInputDeviceKernels.dev.cc" name="testLSTInputDeviceKernels">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="DataFormats/TrackingRecHitSoA"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore" source_only="1"/>
+  <use name="RecoTracker/PixelTrackFitting" source_only="1"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
+
+<!-- the hit selection of the seed-state fit of the track candidates, from its public LSTCore header -->
+<bin file="alpaka/testTCSeedStateSelection.dev.cc" name="testTCSeedStateSelection">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackingRecHitSoA"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/PixelTrackFitting" source_only="1"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
+
+<!-- the seed-state fit of the track candidates end to end, its launcher linked from the LSTCore library -->
+<bin file="alpaka/testTCSeedStateFit.dev.cc" name="testTCSeedStateFit">
+  <use name="alpaka"/>
+  <use name="eigen"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/Portable"/>
+  <use name="DataFormats/TrackSoA"/>
+  <use name="DataFormats/TrackingRecHitSoA"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="HeterogeneousCore/AlpakaMath"/>
+  <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
+  <use name="RecoTracker/LST"/>
+  <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/PixelTrackFitting" source_only="1"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>
