@@ -170,8 +170,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     void createQuadruplets();
 #ifndef LST_STANDALONE
     // The Broken Line Fit seed state of every track candidate, after createTrackCandidates, with the covariances of
-    // the OT hits computed from otHits. Not in the standalone build, which does not use Eigen.
-    void fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits);
+    // the OT hits computed from otHits; both hits of every double-sided OT module fitted, or only the inner one except
+    // in the outermost OT module (fitBothHitsOfOTModules); with the fit corrections, the outer-tracker strip rules
+    // moveOTHitsAlongStrips and combineOTModuleSensors (tcSeedState::StripRuleOptions move and partners), whose records
+    // are allocated only when one is on. Not in the standalone build, which does not use Eigen.
+    void fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits,
+                         ::lst::FitCorrectionMaps const* fitCorrectionMaps = nullptr,
+                         bool fitBothHitsOfOTModules = true,
+                         bool moveOTHitsAlongStrips = false,
+                         bool combineOTModuleSensors = false);
 #endif
 
     // functions that map the objects to the appropriate modules

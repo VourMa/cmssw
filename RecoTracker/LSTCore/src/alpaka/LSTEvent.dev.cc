@@ -2425,7 +2425,11 @@ std::unique_ptr<TrackCandidatesBaseDeviceCollection> LSTEvent::releaseTrackCandi
 }
 
 #ifndef LST_STANDALONE
-void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits) {
+void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits,
+                               ::lst::FitCorrectionMaps const* fitCorrectionMaps,
+                               bool fitBothHitsOfOTModules,
+                               bool moveOTHitsAlongStrips,
+                               bool combineOTModuleSensors) {
   // one row per track candidate, in track-candidate order
   const unsigned int nTCs = std::min<unsigned int>(getNumberOfTrackCandidates(), trackCandidatesBaseDC_->size());
   tcSeedStatesDC_.emplace(queue_, nTCs, nTCs);
@@ -2434,6 +2438,12 @@ void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits) {
   auto states = cms::alpakatools::make_device_buffer<::lst::FittedState[]>(queue_, nTCs);
   auto lists = cms::alpakatools::make_device_buffer<uint32_t[]>(queue_, tcSeedState::kNumFitSizes * nTCs);
   auto counters = cms::alpakatools::make_device_buffer<tcSeedState::Counters>(queue_);
+  // the strip rules run only in the fit with the corrections
+  const tcSeedState::StripRuleOptions stripRules{fitCorrectionMaps != nullptr && moveOTHitsAlongStrips,
+                                                 fitCorrectionMaps != nullptr && combineOTModuleSensors};
+  std::optional<cms::alpakatools::device_buffer<Device, tcSeedState::StripRuleRecords[]>> stripRuleRecords;
+  if (stripRules.any())
+    stripRuleRecords.emplace(cms::alpakatools::make_device_buffer<tcSeedState::StripRuleRecords[]>(queue_, nTCs));
   if (objectsStatistics_) {
     double mb = alpaka::getExtentProduct(tcSeedStatesDC_->buffer()) / 1e6;
     trackAllocatedMB(mb);
@@ -2442,6 +2452,8 @@ void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits) {
                         alpaka::getExtentProduct(states) * sizeof(::lst::FittedState) +
                         alpaka::getExtentProduct(lists) * sizeof(uint32_t) + sizeof(tcSeedState::Counters)) /
                        1e6;
+    if (stripRuleRecords)
+      scratchMB += alpaka::getExtentProduct(*stripRuleRecords) * sizeof(tcSeedState::StripRuleRecords) / 1e6;
     trackTransientMB(scratchMB);
     memoryLiveMB_ -= scratchMB;
   }
@@ -2451,7 +2463,15 @@ void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits) {
                              trackCandidatesBaseDC_->const_view(),
                              nTCs,
                              tcSeedStatesDC_->view(),
-                             {inputs.data(), states.data(), lists.data(), counters.data()});
+                             {inputs.data(),
+                              states.data(),
+                              lists.data(),
+                              counters.data(),
+                              stripRuleRecords ? stripRuleRecords->data() : nullptr},
+                             fitCorrectionMaps != nullptr,
+                             fitCorrectionMaps != nullptr ? *fitCorrectionMaps : ::lst::FitCorrectionMaps{},
+                             fitBothHitsOfOTModules,
+                             stripRules);
 }
 
 std::unique_ptr<TCSeedStatesDeviceCollection> LSTEvent::releaseTCSeedStatesDeviceCollection() {

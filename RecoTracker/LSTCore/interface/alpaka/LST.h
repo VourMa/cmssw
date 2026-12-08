@@ -15,6 +15,7 @@
 
 namespace lst {
   struct OTHitCovarianceInputs;
+  struct FitCorrectionMaps;
 }  // namespace lst
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
@@ -29,6 +30,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // (ignored in the standalone build, which does not compute the seed states). The OT rechits must be those the LST
     // input was built from: OT row r of the input is rechit r. It requires an LST input filled on the device: the fit
     // reads the field scalar B and the hitsIT positions and covariances, which lst::prepareInput leaves unfilled.
+    // fitCorrectionMaps: if not null, the seed states are fitted with the fit corrections (material and field maps,
+    // energy loss) and these maps; the device maps and the field to which the field map is normalized. Null: the
+    // fit without the corrections.
+    // tcSeedStateFitBothHitsOfOTModules: the seed-state fit of a track candidate fits both hits of every double-sided
+    // OT module, or only the inner one of each module except the outermost one.
+    // tcSeedStateMoveOTHitsAlongStrips, tcSeedStateCombineOTModuleSensors: the outer-tracker strip rules of the
+    // seed-state fit with the fit corrections (tcSeedState::StripRuleOptions move and partners); off by default.
     void run(Queue& queue,
              bool verbose,
              const float ptCut,
@@ -37,7 +45,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              LSTInputDeviceCollection const* lstInputDC,
              bool no_pls_dupclean,
              bool tc_pls_triplets,
-             ::lst::OTHitCovarianceInputs const* tcSeedStateOTHits = nullptr);
+             ::lst::OTHitCovarianceInputs const* tcSeedStateOTHits = nullptr,
+             ::lst::FitCorrectionMaps const* fitCorrectionMaps = nullptr,
+             bool tcSeedStateFitBothHitsOfOTModules = true,
+             bool tcSeedStateMoveOTHitsAlongStrips = false,
+             bool tcSeedStateCombineOTModuleSensors = false);
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> getTrackCandidates() {
       return std::move(trackCandidatesBaseDC_);
     }

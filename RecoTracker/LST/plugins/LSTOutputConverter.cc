@@ -91,6 +91,12 @@ namespace {
     return row;
   }
 
+  // The circle-line covariance of row i if the fit that wrote the product ran with the fit corrections, else null:
+  // without them the covariance has no cross block.
+  float const* crossBlock(lst::SeedStateConst const& states, uint32_t i) {
+    return states.fitCorrections() != 0 ? states.covCircleLine()[i].data() : nullptr;
+  }
+
 }  // namespace
 
 class LSTOutputConverter : public edm::stream::EDProducer<> {
@@ -105,6 +111,7 @@ private:
   void produceSeedsFromStates(edm::Event& iEvent, const edm::EventSetup& iSetup) const;
 
   const bool seedsFromStates_;
+  const bool updateSeedStateWithLastHit_;
   const edm::EDGetTokenT<lst::TrackCandidatesBaseHostCollection> lstOutputToken_;
   const edm::EDGetTokenT<lst::LSTOTHits> lstOTHitsToken_;
   const edm::EDGetTokenT<lst::LSTPixelSeedRefs> lstPixelSeedRefsToken_;
@@ -140,6 +147,7 @@ private:
 
 LSTOutputConverter::LSTOutputConverter(edm::ParameterSet const& iConfig)
     : seedsFromStates_(iConfig.getParameter<bool>("seedsFromStates")),
+      updateSeedStateWithLastHit_(iConfig.getParameter<bool>("updateSeedStateWithLastHit")),
       lstOutputToken_(consumes(iConfig.getParameter<edm::InputTag>("lstOutput"))),
       lstOTHitsToken_{consumes(iConfig.getParameter<edm::InputTag>("lstInput"))},
       lstPixelSeedRefsToken_{seedsFromStates_
@@ -203,6 +211,9 @@ LSTOutputConverter::LSTOutputConverter(edm::ParameterSet const& iConfig)
   if (seedsFromStates_ && produceTrackCandidates_)
     throw edm::Exception(edm::errors::Configuration)
         << "LSTOutputConverter: seedsFromStates makes seeds only and cannot be used with produceTrackCandidates";
+  if (updateSeedStateWithLastHit_ && !seedsFromStates_)
+    throw edm::Exception(edm::errors::Configuration)
+        << "LSTOutputConverter: updateSeedStateWithLastHit updates the stored states and needs seedsFromStates";
   if (seedsFromStates_ && dropOTHitsPurePLS_ && maxITHitsToDropOTHitsPurePLS_ > kITOnlyStateHits)
     throw edm::Exception(edm::errors::Configuration)
         << "LSTOutputConverter: with seedsFromStates and dropOTHitsPurePLS, maxITHitsToDropOTHitsPurePLS = "
@@ -239,6 +250,13 @@ void LSTOutputConverter::fillDescriptions(edm::ConfigurationDescriptions& descri
           "with seedsFromStates: the rechits of the fitted pixel tracks of the LST input, in seed-index order");
   desc.add<edm::ESInputTag>("propagator", edm::ESInputTag("", "AnyDirectionAnalyticalPropagator"))
       ->setComment("with seedsFromStates: the any-direction analytical propagator of the step onto the last hit");
+  desc.add<bool>("updateSeedStateWithLastHit", false)
+      ->setComment(
+          "with seedsFromStates: the state of a track-candidate seed, on the surface of its last hit, is updated with "
+          "that hit's precise local coordinate (one-dimensional Kalman update) when the state's local x variance and "
+          "the hit's variance along its strip both exceed 100 times the hit's local x variance: an endcap strip hit "
+          "enters the fit at its strip centre, so the state misses the hit's precise coordinate by the strip length "
+          "projected by the track's angle to the strip; the pLS seeds are not updated");
 
   edm::ParameterSetDescription psd0;
   psd0.add<std::string>("ComponentName", std::string("SeedFromConsecutiveHitsCreator"));
@@ -555,7 +573,8 @@ void LSTOutputConverter::produceSeedsFromStates(edm::Event& iEvent, const edm::E
                                         hits.first(choice.nHits),
                                         magneticField,
                                         propagator,
-                                        /*attachIfStepFails=*/true);
+                                        /*attachIfStepFails=*/true,
+                                        crossBlock(states, seedIndex));
     if (result.status != lst::BLFSeedStatus::kOk && result.status != lst::BLFSeedStatus::kAttachedAfterFailedStep)
       throw edm::Exception(edm::errors::LogicError)
           << "LSTOutputConverter: no seed for the " << (choice.itOnly ? "inner-tracker-only " : "")
@@ -608,10 +627,13 @@ void LSTOutputConverter::produceSeedsFromStates(edm::Event& iEvent, const edm::E
                                         seedHits,
                                         magneticField,
                                         propagator,
-                                        /*attachIfStepFails=*/false);
+                                        /*attachIfStepFails=*/false,
+                                        crossBlock(tcState, i),
+                                        updateSeedStateWithLastHit_);
     LogDebug("LSTOutputConverter") << "track candidate " << i << " type " << static_cast<int>(type) << ": seed status "
                                    << static_cast<int>(result.status) << ", " << seedHits.size() << " hits"
-                                   << (list.stateHitMoved ? ", the state's hit moved last" : "");
+                                   << (list.stateHitMoved ? ", the state's hit moved last" : "")
+                                   << (result.updatedWithLastHit ? ", updated with its last hit" : "");
     seed = std::move(result.seed);
     return seed;
   };

@@ -13,6 +13,7 @@ hltInputLST = cms.EDProducer('LSTInputDeviceProducer@alpaka',
     beamSpot = cms.InputTag('hltOnlineBeamSpot'),
     produceSeeds = cms.bool(False),
     propagator = cms.ESInputTag('', 'AnyDirectionAnalyticalPropagator'),
+    useFitCorrections = cms.bool(True),
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')
     )

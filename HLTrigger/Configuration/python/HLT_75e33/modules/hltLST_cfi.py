@@ -9,6 +9,7 @@ hltLST = cms.EDProducer('LSTProducer@alpaka',
     produceTCSeedStates = cms.bool(True),
     otRecHitsSoA = cms.InputTag('hltPhase2OtRecHitsSoA'),
     otModuleParams = cms.ESInputTag('', 'HLT'),
+    useFitCorrections = cms.bool(True),
     mightGet = cms.optional.untracked.vstring,
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')

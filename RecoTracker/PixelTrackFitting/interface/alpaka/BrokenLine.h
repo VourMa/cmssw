@@ -2873,6 +2873,1442 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::brokenline {
                         multScatt(acc, outerChordXX0(data, m), bField, fast_fit(2), slope),
                         line_results);
   }
+
+  // The outer-node fits with fitCorrections: the state at the outermost node b = n-1 from the chord (m, b), m = n-2,
+  // under the corrected model of circleFit() and lineFit(), which run as they are. prepareBrokenLineDataOuter() keeps
+  // two end-of-track quantities that prepareBrokenLineData() drops; estimateCovarianceAt() gives the covariance of the
+  // chord's offsets under the true kink covariance; outerCircleExtractionWithCorrections() takes the point and the
+  // direction at b with the deterministic offset of the model; outerChordCovariance() adds the scattering of the
+  // direction at b that the chord does not see; the line is fitted on the abscissae of the circle of the outer state
+  // (outerStateCircle()), and propagateOuterCircleIntoLine() and outerJointCovariance() give the 5x5 covariance of
+  // (phi, x_T, kappa, cot(theta), z) at b. The momentum at b is the local curvature of the model over the local bending
+  // field, stored as the curvature B0 q/pT for the caller's field B0. The functions above are not changed.
+
+  // The pivot test of the outer fits with fitCorrections, which fit up to kOuterPivotMaxNodes hits: the count of
+  // kPivotRoundings with kOuterPivotMaxNodes nodes. Its constant terms count the roundings per band element and per
+  // kink-row coefficient, which do not grow with the number of nodes (M is pentadiagonal and the border is one column);
+  // the terms in the number of nodes count the sums along the track (beta^T w over n terms, an accumulation of n - 1
+  // terms). As the bound grows with the count, a pivot that passes this test passes the test of circleFit() and
+  // lineFit().
+  constexpr int kOuterPivotMaxNodes = 14;
+  constexpr int kOuterPivotRoundings = (kOuterPivotMaxNodes - 1) + 2 * 4 + (5 + 3 + 5) + kOuterPivotMaxNodes;
+  template <int kRoundings>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool significantPivotFor(double pivot, double diagonal) {
+    constexpr double u = 0.5 * std::numeric_limits<double>::epsilon();
+    constexpr double tau = kRoundings * u / (1. - kRoundings * u);
+    const double ratio = (diagonal > 0.) ? pivot / diagonal : -1.;
+    return !edm::isNotFinite(ratio) && ratio > tau;
+  }
+
+  // The effective bending field of a track, as the kernel of the CA fit computes it with fitCorrections: bField times
+  // the hit average of the normalized B_bend = Bz - Br tan(lambda) cos(alpha), tan(lambda) cos(alpha) from the pre-fit.
+  template <alpaka::concepts::Acc TAcc, typename M3xN, typename V4>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE double outerEffectiveBField(
+      const TAcc& acc, const M3xN& hits, int n, const V4& fast_fit, double bField, const blBFieldMap::Map* bMap) {
+    const double cx = fast_fit(0);
+    const double cy = fast_fit(1);
+    const double absR = alpaka::math::abs(acc, fast_fit(2));
+    const double slopeDen = fast_fit(3) * absR;
+    double sSum = 0.;
+    for (int i = 0; i < n; ++i) {
+      const double x = hits(0, i);
+      const double y = hits(1, i);
+      const double r = alpaka::math::sqrt(acc, x * x + y * y);
+      sSum += blBFieldMap::bBendAt(*bMap, r, hits(2, i), tanLambdaCosAlpha(cx, cy, slopeDen, x, y, r));
+    }
+    return bField * (sSum / double(n));
+  }
+
+  // What prepareBrokenLineDataOuter() returns besides the prepared data: dLambda and dz, the dip turn and the z shift
+  // of the radial field from the beam line to the outermost node (zero without the field), and arrival, the variance
+  // of the last gap's arrival share at the outermost node in the weight model (with momentumFactor), which no kink row
+  // carries.
+  struct OuterTrackEnd {
+    double dLambda = 0.;
+    double dz = 0.;
+    double arrival = 0.;
+  };
+
+  // radialFieldDipShift() that also returns the dip turn and the z shift at the outermost node.
+  template <alpaka::concepts::Acc TAcc, typename M3xN, typename V4, typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void radialFieldDipShiftOuter(const TAcc& acc,
+                                                               const M3xN& hits,
+                                                               const V4& fast_fit,
+                                                               const double bField,
+                                                               const double slope,
+                                                               const riemannFit::Matrix2d& rotMat,
+                                                               const FitContext& ctx,
+                                                               TData& results,
+                                                               TWs& fitWs,
+                                                               OuterTrackEnd& end) {
+    const double cx = fast_fit(0), cy = fast_fit(1), rad = fast_fit(2);
+    const double sec2 = kinkProjection(slope);
+    const double pTot = bField * rad * alpaka::math::sqrt(acc, sec2);  // bField = the effective bending field
+    const double qbp = double(results.qCharge) / pTot;
+    // dlambda per unit transverse arc at a point of the reference circle
+    auto lambdaRate = [&](double x, double y, double z) {
+      const double r = alpaka::math::sqrt(acc, x * x + y * y);
+      if (!(r > 0.)) {
+        return 0.;
+      }
+      const double brNorm = blBFieldMap::brAt(*ctx.bMap, r, z);
+      const double sinAlpha = -double(results.qCharge) * (x * (x - cx) + y * (y - cy)) / (rad * r);
+      return -qbp * (ctx.bFieldOrigin * brNorm) * sinAlpha * alpaka::math::sqrt(acc, sec2);
+    };
+    // Start at the pre-fit circle's point closest to the beam line, with z on the pre-fit line (beamlineSegment).
+    const double cNorm = alpaka::math::sqrt(acc, cx * cx + cy * cy);
+    double zPca = 0., path0 = 0.;
+    beamlineSegment(acc, hits(2, 0), slope, results.sTransverse(0), zPca, path0);
+    double xPrev = (cNorm > 0.) ? cx * (1. - rad / cNorm) : 0.;
+    double yPrev = (cNorm > 0.) ? cy * (1. - rad / cNorm) : 0.;
+    double zPrev = zPca, dLambda = 0., dz = 0.;
+    double ratePrev = lambdaRate(xPrev, yPrev, zPrev);
+    // the unit radius vector at the start of the segment: the PCA's, then the previous hit's
+    auto unit = [&](double& x, double& y) {
+      const double norm = alpaka::math::sqrt(acc, x * x + y * y);
+      if (norm > 0.) {
+        x /= norm;
+        y /= norm;
+      }
+    };
+    double nPrevX = xPrev - cx, nPrevY = yPrev - cy;
+    unit(nPrevX, nPrevY);
+    for (int i = 0; i < n; i++) {
+      double nCurX = hits(0, i) - cx, nCurY = hits(1, i) - cy;
+      unit(nCurX, nCurY);
+      const double dsGap = (i == 0)
+                               ? results.sTransverse(0)
+                               : rad * alpaka::math::atan2(acc,
+                                                           double(results.qCharge) * (nCurX * nPrevY - nCurY * nPrevX),
+                                                           nPrevX * nCurX + nPrevY * nCurY);
+      const int nSub =
+          latticeSteps(acc, cx, cy, rad, nPrevX, nPrevY, -double(results.qCharge) * dsGap / rad, zPrev, hits(2, i));
+      const double ds = dsGap / double(nSub);
+      // the radius vector turns by -q ds/R per sub-step (the arc convention of sTransverse)
+      const double dPsi = -double(results.qCharge) * ds / rad;
+      const double cPsi = alpaka::math::cos(acc, dPsi), sPsi = alpaka::math::sin(acc, dPsi);
+      double rx = xPrev - cx, ry = yPrev - cy;
+      const double dzSub = (hits(2, i) - zPrev) / double(nSub);
+      double zSub = zPrev;
+      for (int k = 0; k < nSub; ++k) {
+        const double rxNew = rx * cPsi - ry * sPsi, ryNew = rx * sPsi + ry * cPsi;
+        rx = rxNew;
+        ry = ryNew;
+        zSub += dzSub;
+        const double rateCur =
+            (k + 1 == nSub) ? lambdaRate(hits(0, i), hits(1, i), hits(2, i)) : lambdaRate(cx + rx, cy + ry, zSub);
+        dz += sec2 * (dLambda * ds + ds * ds * (ratePrev / 3. + rateCur / 6.));
+        dLambda += 0.5 * (ratePrev + rateCur) * ds;
+        ratePrev = rateCur;
+      }
+      fitWs.dipShift()(i) = rotMat(1, 1) * dz;  // rotMat(1,1) = cos(lambda): z shift -> sz-plane offset
+      xPrev = hits(0, i);
+      yPrev = hits(1, i);
+      zPrev = hits(2, i);
+      nPrevX = nCurX;
+      nPrevY = nCurY;
+    }
+    end.dLambda = dLambda;
+    end.dz = dz;
+  }
+
+  // The material walk of the outer fits with fitCorrections: in single precision (segmentWalkFloat()) when true, in
+  // double precision (segmentWalk()) when false. The outer fits walk the outer-tracker gaps, tens of lattice cells
+  // each, and on GPUs whose double-precision rate is a small fraction of the single-precision one the per-cell
+  // double-precision products and float-to-double conversions of segmentWalk() dominate the cost of these fits. The
+  // lattice holds floats, so both walks read the same numbers; the single-precision walk changes the moments by about
+  // the float resolution of the position along the chord.
+  constexpr bool kOuterWalkFloat = false;
+
+  // A single-precision sum with Kahan's compensation: its rounding error stays at a few units in the last place of the
+  // sum whatever the number of terms, where a plain sum of n terms can lose up to n of them (a chord crosses up to
+  // several hundred cells).
+  struct CompensatedSumFloat {
+    float sum = 0.f;
+    float carry = 0.f;  // the low-order part of the terms that the sum has lost, with the opposite sign
+    ALPAKA_FN_ACC ALPAKA_FN_INLINE void add(float x) {
+      const float y = x - carry;
+      const float next = sum + y;
+      carry = (next - sum) - y;
+      sum = next;
+    }
+  };
+
+  // segmentWalk() with the per-cell arithmetic and the sums along the chord in single precision, converted to double
+  // once at the end. The same contract: the clip to the lattice box, the exact cell walk along the straight (r, z)
+  // chord with the cell of each piece's midpoint, W, S1, S2 and the ionization column, the rescale to the 3-D path,
+  // and the same guards (a chord of zero length, a non-finite input, the bound on the number of pieces). The clip and
+  // the first boundary crossings are computed in double as in segmentWalk(). In the loop the chord parameter t in
+  // [0, 1] is a float, and the k-th crossing of a coordinate is computed as tFirst + k dt, one rounding whatever k, so
+  // that the boundaries do not drift along the chord. A piece of length h (in units of L) whose midpoint is at the
+  // distance d from the arrival end adds rho h, rho h d and rho h (d^2 + h^2/12) (the integrals of 1, x and x^2 over
+  // the piece; this form avoids the cancellation in a^2 - c^2 and a^3 - c^3 for a short piece far from the arrival
+  // end), and the factors L, L^2, L^3 are applied once to the sums. The sums are compensated (CompensatedSumFloat).
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SegmentMoments segmentWalkFloat(
+      const TAcc& acc, const blMaterialMap::Map* map, double r0, double z0, double r1, double z1, double path3D) {
+    SegmentMoments moments;
+    auto& [L, W, S1, S2, col] = moments;
+    const double dr = r1 - r0, dz = z1 - z0;
+    L = alpaka::math::sqrt(acc, dr * dr + dz * dz);
+    if (!(L > 0.)) {
+      return moments;
+    }
+    // A chord with an infinite end: no piece of it has its midpoint in a cell, so its moments are zero and only the
+    // rescale of segmentWalk() applies; the sums below would multiply zero by an infinite length.
+    if (!(L < std::numeric_limits<double>::infinity())) {
+      if (path3D > 0.) {
+        const double k = path3D / L;
+        W *= k;
+        S1 *= k * k;
+        S2 *= k * k * k;
+        col = col * k;
+        L = path3D;
+      }
+      return moments;
+    }
+    // The walk covers the part [tLo, tHi] of the chord inside the map's box: the cells outside it hold no material.
+    double tLo = 0., tHi = 1.;
+    clipChord(r0, r1, 0., double(blMaterialMap::kNR) * double(blMaterialMap::kDR), tLo, tHi);
+    clipChord(z0, z1, -double(blMaterialMap::kZMAX), double(blMaterialMap::kZMAX), tLo, tHi);
+    const double rStart = r0 + tLo * dr, zStart = z0 + tLo * dz;
+    // The first boundary crossing of each coordinate in t, and the spacing of its crossings. A crossing beyond the
+    // chord is set to t = 2 and a spacing larger than the chord to 2, which keeps both finite in float.
+    double tR = 2., dtR = 2.;
+    if (dr != 0.) {
+      const double kNext = alpaka::math::floor(acc, rStart / double(blMaterialMap::kDR)) + (dr > 0. ? 1. : 0.);
+      tR = (kNext * double(blMaterialMap::kDR) - r0) / dr;
+      dtR = double(blMaterialMap::kDR) / alpaka::math::abs(acc, dr);
+    }
+    double tZ = 2., dtZ = 2.;
+    if (dz != 0.) {
+      const double kNext = alpaka::math::floor(acc, zStart / double(blMaterialMap::kDZ)) + (dz > 0. ? 1. : 0.);
+      tZ = (kNext * double(blMaterialMap::kDZ) - z0) / dz;
+      dtZ = double(blMaterialMap::kDZ) / alpaka::math::abs(acc, dz);
+    }
+    const float tRFirst = float(tR < 2. ? tR : 2.), dtRStep = float(dtR < 2. ? dtR : 2.);
+    const float tZFirst = float(tZ < 2. ? tZ : 2.), dtZStep = float(dtZ < 2. ? dtZ : 2.);
+    // The start as a float and its remainder: the midpoint r0 + tm dr is rounded once to float, as in segmentWalk(),
+    // and not twice, which keeps the cell of a piece shorter than the float resolution of r or z the same.
+    const float r0Hi = float(r0), z0Hi = float(z0);
+    const float r0Lo = float(r0 - double(r0Hi)), z0Lo = float(z0 - double(z0Hi));
+    const float drf = float(dr), dzf = float(dz), tHiF = float(tHi);
+    // kMaxCells bounds the pieces of a chord in the map's box and ends the loop for a non-finite input.
+    constexpr int kMaxCells = blMaterialMap::kNR + blMaterialMap::kNZ + 1;
+    CompensatedSumFloat w, s1, s2, e, eLnI, eLnRho;
+    float t = float(tLo), tRNext = tRFirst, tZNext = tZFirst;
+    int kR = 0, kZ = 0;
+    for (int cell = 0; cell < kMaxCells && t < tHiF; ++cell) {
+      float tn = tRNext < tZNext ? tRNext : tZNext;
+      if (tn > tHiF) {
+        tn = tHiF;
+      }
+      if (tn > t) {
+        const float tm = 0.5f * (t + tn);  // midpoint: inside the cell whatever the boundary rounding
+        const int cellIndex = blMaterialMap::cellAt(r0Hi + (r0Lo + tm * drf), z0Hi + (z0Lo + tm * dzf));
+        const float rho = blMaterialMap::rhoOfCell(*map, cellIndex);
+        if (rho > 0.f) {
+          const blMaterialMap::DeDx dedx = blMaterialMap::dedxOfCell(*map, cellIndex);
+          const float h = tn - t, d = 1.f - tm;
+          const float rh = rho * h;
+          w.add(rh);
+          s1.add(rh * d);
+          s2.add(rh * (d * d + h * h * (1.f / 12.f)));
+          // the same sub-interval, the same cell: the ionization column of the piece
+          const float we = dedx.rhoE * h;
+          e.add(we);
+          eLnI.add(we * dedx.lnI);
+          eLnRho.add(we * dedx.lnRhoE);
+        }
+      }
+      t = tn;
+      if (tRNext <= t) {
+        ++kR;
+        tRNext = tRFirst + float(kR) * dtRStep;
+      }
+      if (tZNext <= t) {
+        ++kZ;
+        tZNext = tZFirst + float(kZ) * dtZStep;
+      }
+    }
+    // L, or the track's 3-D path for path3D > 0: the moments scale by it, its square and its cube, the column by it
+    const double scale = (path3D > 0.) ? path3D : L;
+    W = double(w.sum) * scale;
+    S1 = double(s1.sum) * scale * scale;
+    S2 = double(s2.sum) * scale * scale * scale;
+    col = ElossColumn{double(e.sum) * scale, double(eLnI.sum) * scale, double(eLnRho.sum) * scale};
+    L = scale;
+    return moments;
+  }
+
+  // segmentXX0Moments() on segmentWalkFloat(): the two thin scatterers of the beam-line segment from (r = 0, z0) to
+  // (r1, z1), d1 = S2/S1 before the (r1, z1) end with the fraction w1 = S1^2/(S2 W) of the variance. Returns W.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE double segmentXX0MomentsFloat(const TAcc& acc,
+                                                               const blMaterialMap::Map* map,
+                                                               double z0,
+                                                               double r1,
+                                                               double z1,
+                                                               double& d1,
+                                                               double& w1,
+                                                               double path3D,
+                                                               ElossColumn& col) {
+    const auto [L, W, S1, S2, walked] = segmentWalkFloat(acc, map, 0., z0, r1, z1, path3D);
+    col = walked;
+    d1 = 0.;
+    w1 = 0.;
+    if (W > 0. && S1 > 0. && S2 > 0.) {
+      d1 = S2 / S1;
+      w1 = S1 * S1 / (S2 * W);
+    }
+    return W;
+  }
+
+  // The material walk of the outer fits with fitCorrections: segmentWalkFloat() for kFloatWalk, segmentWalk() otherwise.
+  template <bool kFloatWalk, alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SegmentMoments outerSegmentWalk(
+      const TAcc& acc, const blMaterialMap::Map* map, double r0, double z0, double r1, double z1, double path3D) {
+    if constexpr (kFloatWalk) {
+      return segmentWalkFloat(acc, map, r0, z0, r1, z1, path3D);
+    } else {
+      return segmentWalk(acc, map, r0, z0, r1, z1, path3D);
+    }
+  }
+
+  // The same for the beam-line segment: segmentXX0MomentsFloat() for kFloatWalk, segmentXX0Moments() otherwise.
+  template <bool kFloatWalk, alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE double outerSegmentXX0Moments(const TAcc& acc,
+                                                               const blMaterialMap::Map* map,
+                                                               double z0,
+                                                               double r1,
+                                                               double z1,
+                                                               double& d1,
+                                                               double& w1,
+                                                               double path3D,
+                                                               ElossColumn& col) {
+    if constexpr (kFloatWalk) {
+      return segmentXX0MomentsFloat(acc, map, z0, r1, z1, d1, w1, path3D, col);
+    } else {
+      return segmentXX0Moments(acc, map, z0, r1, z1, d1, w1, path3D, col);
+    }
+  }
+
+  // The material walk of the gaps between the hits of the outer fits with fitCorrections: precomputed by a kernel of
+  // its own before the fits when true, inside the fit when false. Inside the fit, each gap is walked by the fit's
+  // thread, one per track, at the occupancy that the fit's registers and block-shared scratch allow (a few per cent of
+  // a GPU's threads), and the thread waits there on the global-memory reads of the lattice cells along the chord, tens
+  // per outer-tracker gap, with too few threads in flight to hide their latency. Precomputed, one thread per gap of
+  // each track walks the chord between the gap's two hits and stores its moments (outerGapMoments()), and the fit
+  // rescales them to the gap's 3-D path (rescaledGapMoments()). The chord, the walk and its arithmetic are those of the
+  // walk inside the fit (segmentWalk()), so the moments are the same up to the contractions of a * b + c into fused
+  // multiply-adds that the compiler chooses in each kernel. The beam-line segment is walked inside the fit in both
+  // cases: its start comes from the pre-fit.
+  constexpr bool kOuterPrecomputedWalk = false;
+  static_assert(!(kOuterPrecomputedWalk && kOuterWalkFloat),
+                "the precomputed material walk is the double-precision walk of segmentWalk()");
+
+  // The doubles of the precomputed moments of one gap: L, W, S1, S2 and the column (e, eLnI, eLnRho) of the (r, z)
+  // chord, before the rescale to the 3-D path.
+  constexpr int kGapMomentsDoubles = 7;
+
+  // The moments of the gap between the hits (x0, y0, z0) and (x1, y1, z1) of an outer fit with fitCorrections, as
+  // materialWithCorrectionsOuter() walks it: the chord between the hits' transverse radii and z, the double-precision
+  // walk without the rescale to the 3-D path (path3D = 0), stored in kGapMomentsDoubles doubles at out.
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void outerGapMoments(const TAcc& acc,
+                                                      const blMaterialMap::Map* map,
+                                                      double x0,
+                                                      double y0,
+                                                      double z0,
+                                                      double x1,
+                                                      double y1,
+                                                      double z1,
+                                                      double* out) {
+    const double r0 = alpaka::math::sqrt(acc, x0 * x0 + y0 * y0);
+    const double r1 = alpaka::math::sqrt(acc, x1 * x1 + y1 * y1);
+    const SegmentMoments moments = outerSegmentWalk<false>(acc, map, r0, z0, r1, z1, 0.);
+    out[0] = moments.L;
+    out[1] = moments.W;
+    out[2] = moments.S1;
+    out[3] = moments.S2;
+    out[4] = moments.col.e;
+    out[5] = moments.col.eLnI;
+    out[6] = moments.col.eLnRho;
+  }
+
+  // The moments of a gap stored by outerGapMoments() at in, rescaled to the 3-D path path3D as segmentWalk() rescales
+  // them at its end, k = path3D/L: the moments by k, k^2, k^3 and the column by k, L set to path3D. As in
+  // segmentWalk(), nothing is rescaled for path3D = 0 or for a chord whose length is zero or not a number (the walk
+  // returns before its rescale for it, with zero moments).
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE SegmentMoments rescaledGapMoments(const double* in, double path3D) {
+    SegmentMoments moments;
+    auto& [L, W, S1, S2, col] = moments;
+    L = in[0];
+    W = in[1];
+    S1 = in[2];
+    S2 = in[3];
+    col = ElossColumn{in[4], in[5], in[6]};
+    if (L > 0. && path3D > 0.) {
+      const double k = path3D / L;
+      W *= k;
+      S1 *= k * k;
+      S2 *= k * k * k;
+      col = col * k;  // first moments only: the column is charged per unit path
+      L = path3D;
+    }
+    return moments;
+  }
+
+  // materialWithCorrections() that also returns the last gap's arrival share at the outermost node, rate (1 - fDep) W,
+  // without momentumFactor. kFloatWalk selects the material walk (outerSegmentWalk()); kPrecomputedWalk takes the
+  // gaps' moments from gapMoments instead, kGapMomentsDoubles per gap from outerGapMoments() (gap g between the hits g
+  // and g+1 at gapMoments + g kGapMomentsDoubles), rescaled here to the gaps' 3-D paths.
+  template <bool kFloatWalk,
+            bool kPrecomputedWalk,
+            alpaka::concepts::Acc TAcc,
+            typename M3xN,
+            typename M6xN,
+            typename V4,
+            typename TData,
+            typename TWs,
+            int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void materialWithCorrectionsOuter(const TAcc& acc,
+                                                                   const blMaterialMap::Map* map,
+                                                                   const M3xN& hits,
+                                                                   const M6xN& hits_ge,
+                                                                   const V4& fast_fit,
+                                                                   const int mId,
+                                                                   const double slope,
+                                                                   const double bField,
+                                                                   TData& results,
+                                                                   TWs& fitWs,
+                                                                   double& arrivalLast,
+                                                                   const double* gapMoments) {
+    static_assert(!(kFloatWalk && kPrecomputedWalk), "the precomputed walk is the double-precision walk");
+    auto rOf = [&](int j) { return alpaka::math::sqrt(acc, hits(0, j) * hits(0, j) + hits(1, j) * hits(1, j)); };
+    double zPca = 0., path0 = 0.;
+    beamlineSegment(acc, hits(2, 0), slope, results.sTransverse(0), zPca, path0);
+    // The beam-line segment starts the depth and the ionization column for every track (prompt-origin assumption).
+    ElossColumn colRun;
+    results.innerXX0 = outerSegmentXX0Moments<kFloatWalk>(
+        acc, map, zPca, rOf(0), hits(2, 0), results.innerD1, results.innerW1, path0, colRun);
+    const double pTot = totalMomentum(acc, bField, fast_fit(2), slope);
+    const double p2 = pTot * pTot;
+    results.momentumFactor = momentumUncertaintyFactor(acc, hits, hits_ge, mId, n, slope, bField, fast_fit(2));
+    const double factor = results.momentumFactor;
+    double depth = results.innerXX0;
+    arrivalLast = 0.;
+    for (int g = 0; g < n - 1; g++) {
+      const double path = alpaka::math::abs(acc, results.sTotal(g + 1) - results.sTotal(g));
+      // a constant condition: only the selected expression is compiled into the fit
+      const auto [L, W, S1, S2, colGap] =
+          kPrecomputedWalk
+              ? rescaledGapMoments(gapMoments + kGapMomentsDoubles * g, path)
+              : outerSegmentWalk<kFloatWalk>(acc, map, rOf(g), hits(2, g), rOf(g + 1), hits(2, g + 1), path);
+      const double fDep = (W > 0.) ? S1 / (W * L) : 0.;
+      const double rate = (W > 0.) ? (highlandCombined(acc, depth + W, p2) - highlandCombined(acc, depth, p2)) / W : 0.;
+      depth += W;
+      if (g + 2 < n) {
+        results.varBeta(g + 1) = rate * (1. - fDep) * W;  // arrival share, node g+1
+      } else {
+        arrivalLast = rate * (1. - fDep) * W;  // arrival share, the outermost node
+      }
+      if (g > 0) {
+        results.varBeta(g) += rate * fDep * W;  // departure share, node g
+      }
+      // a gap of zero length (coincident hits in r and z) has no material and no kink covariance
+      const double cov = (L > 0.) ? rate * (S1 / L - S2 / (L * L)) * factor : 0.;
+      fitWs.pointsSZ(1, g) = cov;
+      if (g == 0) {
+        results.node0True = (L > 0.) ? rate * S2 / (L * L) * factor : 0.;
+        results.node0Cov = cov;
+      }
+      // The loss over gap g: the loss law on the column to node g plus the share fDep of the gap's own column.
+      fitWs.gapEloss()(g) = blMaterialMap::elossTypicalColumn(acc, pTot, colRun + colGap * fDep);
+      colRun += colGap;
+    }
+    // Slot n-1 holds the cumulative loss at the outermost node. A loss that reaches the kinetic energy fails the fit.
+    fitWs.gapEloss()(n - 1) = blMaterialMap::elossTypicalColumn(acc, pTot, colRun);
+    constexpr double m = blMaterialMap::elossMedium::kPionMass;
+    if (!(fitWs.gapEloss()(n - 1) < alpaka::math::sqrt(acc, pTot * pTot + m * m) - m)) {
+      results.failed = true;
+    }
+    results.innerVariance = highlandCombined(acc, results.innerXX0, p2) * factor;
+  }
+
+  // prepareBrokenLineData() with fitCorrections, which also returns the quantities at the outermost node of
+  // OuterTrackEnd. The prepared data and the workspace it writes are those of prepareBrokenLineData() with the same
+  // context, which must have fitCorrections set, when kFloatWalk is false; kFloatWalk true walks the material in
+  // single precision (segmentWalkFloat()). kPrecomputedWalk true takes the moments of the gaps between the hits from
+  // gapMoments (materialWithCorrectionsOuter()), the same as the walk's when kFloatWalk is false.
+  template <bool kFloatWalk = kOuterWalkFloat,
+            bool kPrecomputedWalk = kOuterPrecomputedWalk,
+            alpaka::concepts::Acc TAcc,
+            typename M3xN,
+            typename M6xN,
+            typename V4,
+            typename TData,
+            typename TWs,
+            int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void __attribute__((always_inline)) prepareBrokenLineDataOuter(
+      const TAcc& acc,
+      const M3xN& hits,
+      const M6xN& hits_ge,
+      const V4& fast_fit,
+      const double bField,
+      TData& results,
+      TWs& fitWs,
+      const FitContext& ctx,
+      OuterTrackEnd& end,
+      const double* gapMoments = nullptr) {
+    const int mId = preFitGeometry(acc, hits, fast_fit, results);
+    const double slope = -results.qCharge / fast_fit(3);
+    const riemannFit::Matrix2d rotMat = rotationMatrix(acc, slope);
+    // The dip-angle row, zero when the condition below fails.
+    for (int i = 0; i < n; i++) {
+      fitWs.dipShift()(i) = 0.;
+    }
+    end = OuterTrackEnd{};
+    if (ctx.bFieldOrigin > 0. && bField > 0. && fast_fit(2) > 0.) {
+      radialFieldDipShiftOuter(acc, hits, fast_fit, bField, slope, rotMat, ctx, results, fitWs, end);
+    }
+    double arrivalLast = 0.;
+    materialWithCorrectionsOuter<kFloatWalk, kPrecomputedWalk>(
+        acc, ctx.rhoMap, hits, hits_ge, fast_fit, mId, slope, bField, results, fitWs, arrivalLast, gapMoments);
+    end.arrival = arrivalLast * results.momentumFactor;
+    //calculate varBeta
+    results.varBeta(0) = results.varBeta(n - 1) = 0;
+    for (u_int i = 1; i < n - 1; i++) {
+      results.varBeta(i) *= results.momentumFactor;
+      // A node without material means that the map does not cover the track. The fit cannot be done.
+      if (!(results.varBeta(i) > 0.)) {
+        results.failed = true;
+      }
+    }
+  }
+
+  // The unit radius vector of node i from the pre-fit centre, as curvilinearGaps() computes it.
+  template <typename M2xN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void unitRadius(const M2xN& radii, int i, double& x, double& y) {
+    const double r = radii.block(0, i, 2, 1).norm();
+    x = radii(0, i) / r;
+    y = radii(1, i) / r;
+  }
+
+  // The pivot test at kOuterPivotRoundings of the circle's band after circleFit() with fitCorrections: each M_ii,
+  // summed as assembleCurvilinearBand() sums it, against its pivot D_i = band.M(i, i), and the Schur complement against
+  // the corner. False for a pivot without a significant digit.
+  template <typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool outerCirclePivotsSignificant(
+      TData& data, TWs& fitWs, const double rad, const double projection, const double schur) {
+    const auto& gapCos = data.gapCos();
+    const auto gapSin = fitWs.gapSin();
+    const auto& varBeta = data.varBeta;
+    const auto& weights = fitWs.circleWeights;
+    const auto& band = fitWs.band;
+    auto rowAt = [&](int j) { return curvilinearKinkRow(rad, gapCos(j - 1), gapSin(j - 1), gapCos(j), gapSin(j)); };
+    bool ok = true;
+    for (int i = 0; i < n; i++) {
+      double d = weights(i);
+      if (i >= 2) {
+        const CurvilinearKinkRow row = rowAt(i - 1);
+        d += row.after * row.after / (varBeta(i - 1) * projection);
+      }
+      if (i >= 1 && i + 1 < n) {
+        const CurvilinearKinkRow row = rowAt(i);
+        d += row.at * row.at / (varBeta(i) * projection);
+      }
+      if (i + 2 < n) {
+        const CurvilinearKinkRow row = rowAt(i + 1);
+        d += row.before * row.before / (varBeta(i + 1) * projection);
+      }
+      ok = ok && significantPivotFor<kOuterPivotRoundings>(band.M(i, i), d);
+    }
+    return ok && significantPivotFor<kOuterPivotRoundings>(schur, band.corner);
+  }
+
+  // The pivot test at kOuterPivotRoundings of the line's band after lineFit(): each M_ii, summed as
+  // matrixC_uBandLower() sums it, against its pivot D_i = band.M(i, i). False for a pivot without a significant digit.
+  template <typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE bool outerLinePivotsSignificant(const TData& data, TWs& fitWs) {
+    const auto& sTotal = data.sTotal;
+    const auto& varBeta = data.varBeta;
+    const auto& weights = fitWs.lineWeights;
+    bool ok = true;
+    for (u_int i = 0; i < n; i++) {
+      double d = weights(i);
+      if (i > 1)
+        d += 1. / (varBeta(i - 1) * riemannFit::sqr(sTotal(i) - sTotal(i - 1)));
+      if (i > 0 && i < n - 1)
+        d += (1. / varBeta(i)) * riemannFit::sqr((sTotal(i + 1) - sTotal(i - 1)) /
+                                                 ((sTotal(i + 1) - sTotal(i)) * (sTotal(i) - sTotal(i - 1))));
+      if (i < n - 2)
+        d += 1. / (varBeta(i + 1) * riemannFit::sqr(sTotal(i + 1) - sTotal(i)));
+      ok = ok && significantPivotFor<kOuterPivotRoundings>(fitWs.band.M(int(i), int(i)), d);
+    }
+    return ok;
+  }
+
+  // What estimateCovarianceAt() returns for the chord (m, b): sigma, the covariance of the estimate of (u_m, u_b,
+  // Delta-kappa) under the true kink covariance; and for the scattering of the direction at b that the chord does not
+  // see, the lever-weighted true kinks omega . theta of the nodes after m (the arrival share at b included):
+  // omegaKOmega, their variance, and xi, minus the covariance of the estimate's errors with them.
+  struct OuterChordEstimate {
+    riemannFit::Matrix3d sigma;
+    riemannFit::Vector3d xi;
+    double omegaKOmega;
+  };
+
+  // estimateCovariance() at the columns {m, b} of the chord (m, b), b = n-1, after circleFit() with fitCorrections:
+  //     Sigma = A^-1_CC - sum_g c_g (1 + slope^2) v_g v_g^T,  v_g = y_g - y_{g+1},  y_i = (A^-1 r_i)_C / D_i,
+  // C = {m, b, n}, y_0 = y_{n-1} = 0. The true kink covariance K of the nodes 1 .. n-1 (projected) comes from D_i =
+  // varBeta(i) (1 + slope^2), the gap covariances c_g (pointsSZ row 1) and the arrival share at b (arrival):
+  // K_ii = D_i - P (c_{i-1} + c_i), K_{i,i+1} = P c_i, K_bb = P (arrival - c_{n-2}), P = 1 + slope^2. With the lever
+  // weights omega_j = sin(alpha_mj)/sin(A_mb) of the kinks after m (alpha the angle at the pre-fit centre, the Green
+  // function of u'' + u/R^2 with a jump in u'), omega_b = 1: xi = sum_{i >= max(m, 1)} y_i (K omega)_i and
+  // omegaKOmega = omega^T K omega. It writes M^-1 e_m into circleInvCol0 and M^-1 e_b into circleInvCol1().
+  template <typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE OuterChordEstimate estimateCovarianceAt(TData& data,
+                                                                         TWs& fitWs,
+                                                                         const int m,
+                                                                         const double rad,
+                                                                         const double projection,
+                                                                         const double schur,
+                                                                         const double arrival) {
+    constexpr int b = n - 1;
+    auto& band = fitWs.band;
+    const auto& gapCos = data.gapCos();
+    const auto gapSin = fitWs.gapSin();
+    const auto& varBeta = data.varBeta;
+    const auto& radii = data.radii;
+    auto& invM = fitWs.circleInvCol0;
+    auto& invB = fitWs.circleInvCol1();
+    const double invS = 1. / schur;
+    solveUnitColumnAt(band, m, invM);  // M^-1 e_m
+    solveUnitColumnAt(band, b, invB);  // M^-1 e_b
+    const double wm = band.w(m), wb = band.w(b);
+    const BorderedColumn rowM = borderedInverseColumn(invM(m), invB(m), wm, wm, wb, invS);
+    const BorderedColumn rowB = borderedInverseColumn(invM(b), invB(b), wb, wm, wb, invS);
+    OuterChordEstimate estimate;
+    estimate.sigma << rowM.row0, rowM.row1, rowM.rowN, rowB.row0, rowB.row1, rowB.rowN, -wm * invS, -wb * invS, invS;
+    // the lever weights, from the unit radius vectors
+    const double q = double(data.qCharge);
+    double nmx, nmy, nbx, nby;
+    unitRadius(radii, m, nmx, nmy);
+    unitRadius(radii, b, nbx, nby);
+    const double sinChord = q * (nbx * nmy - nby * nmx);
+    auto omega = [&](int j) {
+      if (j <= m) {
+        return 0.;
+      }
+      if (j == b) {
+        return 1.;
+      }
+      double njx, njy;
+      unitRadius(radii, j, njx, njy);
+      return q * (njx * nmy - njy * nmx) / sinChord;
+    };
+    // K_ij for the nodes 1 .. n-1, |i - j| <= 1
+    auto kink = [&](int i, int j) {
+      if (i == j) {
+        return (i == b) ? projection * (arrival - fitWs.pointsSZ(1, b - 1))
+                        : projection * (varBeta(i) - fitWs.pointsSZ(1, i - 1) - fitWs.pointsSZ(1, i));
+      }
+      return projection * fitWs.pointsSZ(1, i < j ? i : j);
+    };
+    auto kOmega = [&](int i) {
+      double sum = 0.;
+      const int jLo = (i - 1 > m + 1) ? i - 1 : m + 1;
+      const int jHi = (i + 1 < b) ? i + 1 : b;
+      for (int j = jLo; j <= jHi; j++) {
+        sum += kink(i, j) * omega(j);
+      }
+      return sum;
+    };
+    // (A^-1 r_i)_{m,b,n}/D_i for an interior node i
+    auto responseOf = [&](int i, riemannFit::Vector3d& out) {
+      const CurvilinearKinkRow row = curvilinearKinkRow(rad, gapCos(i - 1), gapSin(i - 1), gapCos(i), gapSin(i));
+      out << -row.dKappa * wm * invS, -row.dKappa * wb * invS, row.dKappa * invS;
+      for (int a = 0; a < 3; a++) {
+        const int k = i - 1 + a;
+        const double wk = band.w(k);
+        out(0) += row.u(a) * (invM(k) + wk * wm * invS);
+        out(1) += row.u(a) * (invB(k) + wk * wb * invS);
+        out(2) -= row.u(a) * wk * invS;
+      }
+      out /= varBeta(i) * projection;
+    };
+    const int first = (m > 1) ? m : 1;
+    riemannFit::Vector3d prev = riemannFit::Vector3d::Zero();  // of the departure node of gap g (0 at node 0)
+    estimate.xi = riemannFit::Vector3d::Zero();
+    for (int g = 0; g + 1 < n; g++) {
+      riemannFit::Vector3d next = riemannFit::Vector3d::Zero();
+      if (g + 2 < n) {
+        responseOf(g + 1, next);
+        if (g + 1 >= first) {
+          estimate.xi += next * kOmega(g + 1);
+        }
+      }
+      const riemannFit::Vector3d v = prev - next;
+      estimate.sigma -= (fitWs.pointsSZ(1, g) * projection) * v * v.transpose();
+      prev = next;
+    }
+    estimate.omegaKOmega = 0.;
+    for (int i = m + 1; i <= b; i++) {
+      estimate.omegaKOmega += omega(i) * kOmega(i);
+    }
+    return estimate;
+  }
+
+  // The deterministic quantities of the circle at the outermost node b: offsetSlope, the end slope o'_b of the
+  // deterministic offset (elossOffset) from its last two values and the last gap's sources (the elimination of the
+  // step of deterministicOffset() and dipCouplingOffsets() over the last gap; the field source recomputed over that
+  // gap from a zero start); source, f_b of the model's curvature 1/R + Delta-kappa + f at b, with the cumulative loss
+  // at b, the local bending field and the last gap's dip coupling; bScale = B0/B_loc(b), with B_loc(b) the local
+  // bending field at b, or the effective field without the field map, and B0 the field of the stored curvature.
+  struct OuterCircleEnd {
+    double offsetSlope;
+    double source;
+    double bScale;
+  };
+
+  // bField: the effective bending field of the fit; bFieldStored: B0. elossLastGap and elossCumulative: gapEloss(n-2)
+  // and gapEloss(n-1), saved before circleFit() overwrites them. To be called after circleFit() with fitCorrections and
+  // before lineFit() (it reads gapCos, gapSin, elossOffset and dipSteps).
+  template <alpaka::concepts::Acc TAcc, typename M3xN, typename V4, typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE OuterCircleEnd outerCircleEnd(const TAcc& acc,
+                                                               const M3xN& hits,
+                                                               const V4& fast_fit,
+                                                               const double bField,
+                                                               const double bFieldStored,
+                                                               const FitContext& ctx,
+                                                               const double elossLastGap,
+                                                               const double elossCumulative,
+                                                               TData& data,
+                                                               TWs& fitWs) {
+    constexpr int k = n - 2;  // the last gap
+    const auto& radii = data.radii;
+    const double cx = fast_fit(0), cy = fast_fit(1), rad = fast_fit(2);
+    const double qCharge = double(data.qCharge);
+    const double slope = -data.qCharge / fast_fit(3);
+    const double slopeDen = fast_fit(3) * alpaka::math::abs(acc, fast_fit(2));
+    const double invRad = 1. / fast_fit(2);
+    const double pTot = totalMomentum(acc, bField, fast_fit(2), slope);
+    // the conditions of circleFit()
+    const bool eloss = pTot > 0. && fast_fit(2) > 0.;
+    const bool field = ctx.bFieldOrigin > 0. && bField > 0. && fast_fit(2) > 0.;
+    constexpr double m = blMaterialMap::elossMedium::kPionMass;
+    const double kappaOverP = alpaka::math::sqrt(acc, pTot * pTot + m * m) / (pTot * pTot * fast_fit(2));
+    // the normalized bending field and B_bend/bField - 1 at a point, as deterministicOffset() evaluates them
+    auto bNormAt = [&](double x, double y, double z) {
+      const double r = alpaka::math::sqrt(acc, x * x + y * y);
+      return blBFieldMap::bBendAt(*ctx.bMap, r, z, tanLambdaCosAlpha(cx, cy, slopeDen, x, y, r));
+    };
+    auto bDevAt = [&](double x, double y, double z) { return ctx.bFieldOrigin * bNormAt(x, y, z) / bField - 1.; };
+    const double cA = data.gapCos()(k), sA = fitWs.gapSin()(k);
+    // the constant sources over the last gap: the loss charged over it and its dip coupling
+    const double dipSource = slope * fitWs.dipSteps()(k) / rad;
+    const double constantSource = (eloss ? kappaOverP * elossLastGap : 0.) + dipSource;
+    // the field's particular solution over the last gap from (0, 0): it subtracts (-uf, -upf) from (u, u')
+    double uf = 0., upf = 0.;
+    if (field) {
+      double n0x = radii(0, k), n0y = radii(1, k);  // the unit radius vector of hit k
+      const double norm = alpaka::math::sqrt(acc, n0x * n0x + n0y * n0y);
+      n0x /= norm;
+      n0y /= norm;
+      const double length = rad * alpaka::math::atan2(acc, sA, cA);
+      const double z0 = hits(2, k), z1 = hits(2, k + 1);
+      const int nSub = latticeSteps(acc, cx, cy, rad, n0x, n0y, -qCharge * length / rad, z0, z1);
+      const double h = length / double(nSub);
+      const CurvilinearStep step(acc, h, rad, false);
+      const double a = -qCharge * h / rad;  // the radius vector turns by -q h/R per sub-step
+      const double ca = alpaka::math::cos(acc, a), sa = alpaka::math::sin(acc, a);
+      double rx = rad * n0x, ry = rad * n0y;
+      double fPrev = invRad * bDevAt(hits(0, k), hits(1, k), hits(2, k));
+      for (int j = 1; j <= nSub; ++j) {
+        const double rxNew = rx * ca - ry * sa, ryNew = rx * sa + ry * ca;
+        rx = rxNew;
+        ry = ryNew;
+        const double z = z0 + (z1 - z0) * double(j) / double(nSub);
+        const double fCur = (j == nSub) ? invRad * bDevAt(hits(0, k + 1), hits(1, k + 1), hits(2, k + 1))
+                                        : invRad * bDevAt(cx + rx, cy + ry, z);
+        step.apply(uf, upf, fPrev, fCur);
+        fPrev = fCur;
+      }
+    }
+    // u'_{n-1} from u_{n-2}, u_{n-1} and the step over the last gap; a constant source f gives -f R tan(A/2)
+    const auto& offset = fitWs.elossOffset();
+    OuterCircleEnd end;
+    end.offsetSlope = (cA * offset(n - 1) - offset(n - 2)) / (rad * sA) - constantSource * rad * tanHalf(cA, sA) +
+                      (rad * sA * upf - cA * uf) / (rad * sA);
+    // the source at b and the local field
+    const double bNormB = field ? bNormAt(hits(0, n - 1), hits(1, n - 1), hits(2, n - 1)) : 0.;
+    end.source = (eloss ? kappaOverP * elossCumulative : 0.) +
+                 (field ? invRad * (ctx.bFieldOrigin * bNormB / bField - 1.) : 0.) + dipSource;
+    const double bLocal = field ? ctx.bFieldOrigin * bNormB : bField;
+    end.bScale = bFieldStored / bLocal;
+    return end;
+  }
+
+  // The circle state at the outermost node b from the chord (m, b) under the curvilinear model with the deterministic
+  // offset o (elossOffset), after circleFit() with fitCorrections. With A the angle at the pre-fit centre from n_m to
+  // n_b, t_b = (q n_by, -q n_bx), y = u + o and zc_b = zInSZplane(b) (the distance of hit b from the pre-fit circle):
+  //     P_b = h_b + (y_b - zc_b) n_b,
+  //     u'_b = (u_b cos A - u_m)/(R sin A) - Delta-kappa R tan(A/2),   T = (1 + y_b/R) t_b + (u'_b + o'_b) n_b,
+  //     phi_e = atan2(T_y, T_x),   kappaLocal = q (1/R + Delta-kappa + f_b),   kappa = kappaLocal bScale.
+  // The first is exact for u'' + u/R^2 = -Delta-kappa without kinks; T is the tangent of the polar curve r = R + y.
+  // circle: point, par = (phi_e, 0, kappa), qCharge and mRef are filled. jacobian: d(phi_e, x_T, kappa)/d(u_m, u_b,
+  // Delta-kappa); gPhi = d(phi_e)/d(y'_b).
+  template <alpaka::concepts::Acc TAcc, typename M3xN, typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void outerCircleExtractionWithCorrections(const TAcc& acc,
+                                                                           const M3xN& hits,
+                                                                           TData& data,
+                                                                           TWs& fitWs,
+                                                                           const int m,
+                                                                           const double rad,
+                                                                           const OuterCircleEnd& end,
+                                                                           OuterCircleState& circle,
+                                                                           riemannFit::Matrix3d& jacobian,
+                                                                           double& gPhi,
+                                                                           double& kappaLocal) {
+    constexpr int b = n - 1;
+    const auto& radii = data.radii;
+    const auto& uVec = fitWs.circleU;
+    const double q = double(data.qCharge);
+    double nmx, nmy, nbx, nby;
+    unitRadius(radii, m, nmx, nmy);
+    unitRadius(radii, b, nbx, nby);
+    const double tbx = q * nby, tby = -q * nbx;
+    const double cChord = nmx * nbx + nmy * nby, sChord = q * (nbx * nmy - nby * nmx);
+    const double thChord = tanHalf(cChord, sChord);
+    const double um = uVec(m), ub = uVec(b), dk = uVec(n);
+    const double yb = ub + fitWs.elossOffset()(b);
+    const double dub = (ub * cChord - um) / (rad * sChord) - dk * rad * thChord;
+    const double dyb = dub + end.offsetSlope;
+    const double tx = (1. + yb / rad) * tbx + dyb * nbx, ty = (1. + yb / rad) * tby + dyb * nby;
+    const double phiE = alpaka::math::atan2(acc, ty, tx);
+    kappaLocal = q * (1. / rad + dk + end.source);
+    circle.qCharge = data.qCharge;
+    circle.mRef = m;
+    circle.refFallback = false;
+    circle.point << hits(0, b) + (yb - data.zInSZplane(b)) * nbx, hits(1, b) + (yb - data.zInSZplane(b)) * nby;
+    circle.par << phiE, 0., kappaLocal * end.bScale;
+    // dT/d(u_m, u_b, Delta-kappa)
+    const double dT[2][3] = {{-nbx / (rad * sChord), tbx / rad + nbx * cChord / (rad * sChord), -rad * thChord * nbx},
+                             {-nby / (rad * sChord), tby / rad + nby * cChord / (rad * sChord), -rad * thChord * nby}};
+    const double tNorm2 = tx * tx + ty * ty;
+    jacobian = riemannFit::Matrix3d::Zero();
+    for (int k = 0; k < 3; k++) {
+      jacobian(0, k) = (tx * dT[1][k] - ty * dT[0][k]) / tNorm2;
+    }
+    // U = (-sin(phi_e), cos(phi_e)): x_T moves only with u_b, by n_b . U
+    jacobian(1, 1) = -nbx * alpaka::math::sin(acc, phiE) + nby * alpaka::math::cos(acc, phiE);
+    jacobian(2, 2) = q * end.bScale;
+    gPhi = (tx * nby - ty * nbx) / tNorm2;
+  }
+
+  // The covariance of the circle state at b: J Sigma J^T plus the scattering of the direction at b that the chord does
+  // not see, with g = (gPhi, 0, 0): omega^T K omega g g^T + (J xi) g^T + g (J xi)^T.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE riemannFit::Matrix3d outerChordCovariance(const riemannFit::Matrix3d& jacobian,
+                                                                           const double gPhi,
+                                                                           const OuterChordEstimate& estimate) {
+    riemannFit::Matrix3d cov;
+    similarity(jacobian, estimate.sigma, cov);
+    const riemannFit::Vector3d jXi = jacobian * estimate.xi;
+    cov(0, 0) += estimate.omegaKOmega * gPhi * gPhi + 2. * gPhi * jXi(0);
+    for (int k = 1; k < 3; k++) {
+      cov(0, k) += gPhi * jXi(k);
+      cov(k, 0) = cov(0, k);
+    }
+    return cov;
+  }
+
+  // The circle of the outer state, through P_b with the direction phi_e and the local curvature, in Karimaki's perigee
+  // form for abscissaeOnFittedCircle(); toPerigee = d(phi, d, rho)/d(phi_e, x_T, kappa) of its perigee, kappa the
+  // stored curvature (kappaLocal = kappa/bScale).
+  template <alpaka::concepts::Acc TAcc>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE FittedCircle outerStateCircle(const TAcc& acc,
+                                                               const OuterCircleState& circle,
+                                                               const double kappaLocal,
+                                                               const double bScale,
+                                                               riemannFit::Matrix3d& toPerigee) {
+    const double phiE = circle.par(0);
+    const riemannFit::Vector3d local(phiE, 0., kappaLocal);
+    riemannFit::Matrix3d jacT;
+    Eigen::Matrix<double, 3, 2> jacXY;
+    riemannFit::Vector3d perigee;
+    translateKarimaki(acc, local, circle.point(0), circle.point(1), jacT, &perigee, &jacXY);
+    toPerigee.col(0) = jacT.col(0);
+    toPerigee.col(1) = jacXY * riemannFit::Vector2d(-alpaka::math::sin(acc, phiE), alpaka::math::cos(acc, phiE));
+    toPerigee.col(2) = jacT.col(2) / bScale;
+    return FittedCircle{
+        perigee(0), perigee(1), perigee(2), alpaka::math::cos(acc, perigee(0)), alpaka::math::sin(acc, perigee(0))};
+  }
+
+  // What lineEstimateAt() returns for the chord (m, b) of the line: sigma, the covariance of (u_m, u_b) under the true
+  // kink covariance; xi and omegaKOmega as in OuterChordEstimate, with the straight kink rows.
+  struct OuterLineChordEstimate {
+    riemannFit::Matrix2d sigma;
+    riemannFit::Vector2d xi;
+    double omegaKOmega;
+  };
+
+  // The line's estimate at the chord (m, b) after lineFit() with fitCorrections, with the straight kink rows at the
+  // abscissae sTotal, D_i = varBeta(i), the unprojected true kink covariance (K of estimateCovarianceAt() over
+  // 1 + slope^2) and the lever weights omega_j = (s_j - s_m)/(s_b - s_m). It writes M^-1 e_m into lineInvCol0() and
+  // M^-1 e_b into lineInvCol1().
+  template <typename TData, typename TWs, int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE OuterLineChordEstimate
+  lineEstimateAt(const TData& data, TWs& fitWs, const int m, const double arrival) {
+    constexpr int b = n - 1;
+    const auto& sTotal = data.sTotal;
+    const auto& varBeta = data.varBeta;
+    auto& band = fitWs.band;
+    auto& colM = fitWs.lineInvCol0();
+    auto& colB = fitWs.lineInvCol1();
+    solveUnitColumnAt(band, m, colM);  // M^-1 e_m
+    solveUnitColumnAt(band, b, colB);  // M^-1 e_b
+    OuterLineChordEstimate estimate;
+    estimate.sigma << colM(m), colB(m), colM(b), colB(b);
+    const double ds = sTotal(b) - sTotal(m);
+    auto omega = [&](int j) { return (j <= m) ? 0. : ((j == b) ? 1. : (sTotal(j) - sTotal(m)) / ds); };
+    auto kink = [&](int i, int j) {
+      if (i == j) {
+        return (i == b) ? arrival - fitWs.pointsSZ(1, b - 1)
+                        : varBeta(i) - fitWs.pointsSZ(1, i - 1) - fitWs.pointsSZ(1, i);
+      }
+      return fitWs.pointsSZ(1, i < j ? i : j);
+    };
+    auto kOmega = [&](int i) {
+      double sum = 0.;
+      const int jLo = (i - 1 > m + 1) ? i - 1 : m + 1;
+      const int jHi = (i + 1 < b) ? i + 1 : b;
+      for (int j = jLo; j <= jHi; j++) {
+        sum += kink(i, j) * omega(j);
+      }
+      return sum;
+    };
+    const int first = (m > 1) ? m : 1;
+    double prev0 = 0., prev1 = 0.;  // (M^-1 r_g)_{m,b}/D_g of the departure node of gap g (0 at node 0)
+    estimate.xi = riemannFit::Vector2d::Zero();
+    for (int g = 0; g + 1 < n; g++) {
+      double next0 = 0., next1 = 0.;
+      const int i = g + 1;  // the arrival node of gap g
+      if (i + 1 < n) {
+        const auto [ra, rb, rc] = straightKinkRow(sTotal, i);
+        next0 = (ra * colM(i - 1) + rb * colM(i) + rc * colM(i + 1)) / varBeta(i);
+        next1 = (ra * colB(i - 1) + rb * colB(i) + rc * colB(i + 1)) / varBeta(i);
+        if (i >= first) {
+          const double ko = kOmega(i);
+          estimate.xi(0) += next0 * ko;
+          estimate.xi(1) += next1 * ko;
+        }
+      }
+      const double v0 = prev0 - next0, v1 = prev1 - next1;
+      const double c = fitWs.pointsSZ(1, g);
+      estimate.sigma(0, 0) -= c * v0 * v0;
+      estimate.sigma(0, 1) -= c * v0 * v1;
+      estimate.sigma(1, 0) -= c * v1 * v0;
+      estimate.sigma(1, 1) -= c * v1 * v1;
+      prev0 = next0;
+      prev1 = next1;
+    }
+    estimate.omegaKOmega = 0.;
+    for (int i = m + 1; i <= b; i++) {
+      estimate.omegaKOmega += omega(i) * kOmega(i);
+    }
+    return estimate;
+  }
+
+  // The covariance of the line's chord state (t, u_b) at b, t = (u_b - u_m)/ds: H Sigma H^T, H = [[-1/ds, 1/ds],
+  // [0, 1]], plus the scattering of the slope at b that the chord does not see, omega^T K omega e1 e1^T + (H xi) e1^T +
+  // e1 (H xi)^T.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE riemannFit::Matrix2d outerLineChordCovariance(const OuterLineChordEstimate& estimate,
+                                                                               const double ds) {
+    riemannFit::Matrix2d h;
+    h << -1. / ds, 1. / ds, 0., 1.;
+    riemannFit::Matrix2d cov;
+    similarity(h, estimate.sigma, cov);
+    const riemannFit::Vector2d hXi = h * estimate.xi;
+    cov(0, 0) += estimate.omegaKOmega + 2. * hXi(0);
+    cov(0, 1) += hXi(1);
+    cov(1, 0) += hXi(1);
+    return cov;
+  }
+
+  // outerLineExtraction() that takes the chord state (t, u_b) in the rotated SZ system and returns the state
+  // (cotan(theta), z_e) at node b, z_e at the arc sArcB of node b, and the Jacobian d(cotan(theta), z_e)/d(t, u_b) of
+  // the same chain.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void outerLineExtractionWithJacobian(const double t,
+                                                                      const double uB,
+                                                                      const double sTotalB,
+                                                                      const double sArcB,
+                                                                      const riemannFit::Matrix2d& rotMat,
+                                                                      riemannFit::Vector2d& par,
+                                                                      riemannFit::Matrix2d& jacobian) {
+    par << t, uB;
+    // translate to the original SZ system
+    riemannFit::Matrix2d translate;
+    translate << 1., 0., -sTotalB, 1.;
+    par(1) += -par(0) * sTotalB;
+    // rotate to the original sz system
+    riemannFit::Matrix2d rotate;
+    const double tmp = rotMat(0, 0) - par(0) * rotMat(0, 1);
+    rotate(1, 1) = 1. / tmp;
+    rotate(0, 0) = rotate(1, 1) * rotate(1, 1);
+    rotate(0, 1) = 0;
+    rotate(1, 0) = par(1) * rotMat(0, 1) * rotate(0, 0);
+    par(1) = par(1) * rotate(1, 1);
+    par(0) = (rotMat(0, 1) + par(0) * rotMat(0, 0)) * rotate(1, 1);
+    // move from Zip to z_e = Zip + cotan(theta) * sArcB
+    riemannFit::Matrix2d shift;
+    shift << 1., 0., sArcB, 1.;
+    par(1) += par(0) * sArcB;
+    jacobian.noalias() = shift * rotate * translate;
+  }
+
+  // The circle's estimate propagated into the line on the abscissae of the circle of the outer state, at the chord
+  // (m, b): jac = d(cot(theta), z_e)/d(phi_e, x_T, kappa) and cross, the covariance of the circle state's errors with
+  // the line state's own errors through the shared hits. A shift dS_i of the abscissae moves the line at fixed s by
+  // the gain-weighted -c (slope + t) dS_i, and z_e, the line at the arc of node b, by cot(theta) dS_b:
+  //     jac = [sum_i -c (slope + t) gamma_i (dS_i/dp)^T + (0, cot)^T (dS_b/dp)^T] toPerigee,
+  //     gamma_i = G_l H (M^-1(m, i), M^-1(b, i))^T w_i,   cross = sum_i (J_c rho_i) D_i gamma_i^T,
+  // with p the perigee of the abscissae circle (dsdPhi, dsdD, dsdRho), G_l = lineJacobian, J_c = circleJacobian, rho_i
+  // the circle's response to its measurement i from the columns m and b of the bordered inverse, and D_i the covariance
+  // of hit i's radial and z' errors. To be called after lineEstimateAt() and estimateCovarianceAt() (their columns).
+  // coarse: the outer-tracker strip rules of the fit (NoCoarseHits without them), whose crossShare() gives D_i for a
+  // hit moved along its strip or combined with its partner, as in propagateCircleIntoLine().
+  template <typename M6xN, typename TData, typename TWs, int n = TData::kN, typename TCoarse = NoCoarseHits>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void propagateOuterCircleIntoLine(const M6xN& hits_ge,
+                                                                   const int m,
+                                                                   const double q,
+                                                                   const double slope,
+                                                                   const double cDip,
+                                                                   const double t,
+                                                                   const double ds,
+                                                                   const double cot,
+                                                                   const double schur,
+                                                                   const riemannFit::Matrix2d& lineJacobian,
+                                                                   const riemannFit::Matrix3d& toPerigee,
+                                                                   const riemannFit::Matrix3d& circleJacobian,
+                                                                   TData& data,
+                                                                   TWs& fitWs,
+                                                                   Eigen::Matrix<double, 2, 3>& jac,
+                                                                   Eigen::Matrix<double, 3, 2>& cross,
+                                                                   const TCoarse& coarse = TCoarse{}) {
+    constexpr int b = n - 1;
+    const auto& radii = data.radii;
+    const auto dsdD = fitWs.dsdD();
+    const auto& lineInvM = fitWs.lineInvCol0();
+    const auto& lineInvB = fitWs.lineInvCol1();
+    const auto& circleInvM = fitWs.circleInvCol0;
+    const auto& circleInvB = fitWs.circleInvCol1();
+    const double invS = 1. / schur;
+    const double wm = fitWs.band.w(m), wb = fitWs.band.w(b);  // the circle's w = M^-1 border (circleFit)
+    const double lever = -cDip * (slope + t);
+    Eigen::Matrix<double, 2, 3> jacPerigee = Eigen::Matrix<double, 2, 3>::Zero();
+    cross = Eigen::Matrix<double, 3, 2>::Zero();
+    for (int i = 0; i < n; i++) {
+      const riemannFit::Vector2d gain =
+          lineJacobian * riemannFit::Vector2d((lineInvB(i) - lineInvM(i)) / ds, lineInvB(i)) * fitWs.lineWeights(i);
+      const riemannFit::Vector3d dsdc(data.dsdPhi()(i), dsdD(i), fitWs.dsdRho()(i));
+      jacPerigee += (lever * gain) * dsdc.transpose();
+      if (i == b) {
+        jacPerigee.row(1) += cot * dsdc.transpose();
+      }
+      const BorderedColumn ai = borderedInverseColumn(circleInvM(i), circleInvB(i), fitWs.band.w(i), wm, wb, invS);
+      const riemannFit::Vector3d response = fitWs.circleWeights(i) * riemannFit::Vector3d(ai.row0, ai.row1, ai.rowN);
+      double nx, ny;
+      unitRadius(radii, i, nx, ny);
+      const double gx = -cDip * slope * q * ny, gy = cDip * slope * q * nx, gz = cDip;
+      const double cxx = hits_ge.col(i)[0], cxy = hits_ge.col(i)[1], cyy = hits_ge.col(i)[2];
+      const double cxz = hits_ge.col(i)[3], cyz = hits_ge.col(i)[4];
+      double shared = nx * (cxx * gx + cxy * gy + cxz * gz) + ny * (cxy * gx + cyy * gy + cyz * gz);
+      if constexpr (TCoarse::kActive) {
+        shared = coarse.crossShare(i, nx, ny, gx, gy, gz, shared);
+      }
+      cross += (circleJacobian * response) * (shared * gain).transpose();
+    }
+    jac.noalias() = jacPerigee * toPerigee;
+  }
+
+  // The joint covariance of (phi_e, x_T, kappa, cot(theta), z_e) at b from the circle state's covariance circleCov, the
+  // line state's own covariance lineCov, jac and cross of propagateOuterCircleIntoLine():
+  //     [[C, C J^T + X], [J C + X^T, C_l + J C J^T + J X + X^T J^T]].
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void outerJointCovariance(const riemannFit::Matrix3d& circleCov,
+                                                           const riemannFit::Matrix2d& lineCov,
+                                                           const Eigen::Matrix<double, 2, 3>& jac,
+                                                           const Eigen::Matrix<double, 3, 2>& cross,
+                                                           Eigen::Matrix<double, 5, 5>& cov5) {
+    Eigen::Matrix<double, 2, 3> jacCov;
+    jacCov.noalias() = jac * circleCov;
+    cov5.topLeftCorner<3, 3>() = circleCov;
+    cov5.block<2, 3>(3, 0) = jacCov + cross.transpose();
+    cov5.block<3, 2>(0, 3) = cov5.block<2, 3>(3, 0).transpose();
+    auto lineBlock = cov5.bottomRightCorner<2, 2>();
+    lineBlock = lineCov;
+    lineBlock.noalias() += jacCov * jac.transpose();
+    lineBlock.noalias() += jac * cross;
+    lineBlock.noalias() += cross.transpose() * jac.transpose();
+  }
+
+  // The state at the outermost node b with fitCorrections: point = P_b, par = (phi_e, x_T = 0, kappa, cot(theta), z_e)
+  // with kappa = B0 q/pT at b, cov their joint covariance, mRef the chord's node m; failed: a stage failed or a pivot
+  // has no significant digit, and the state is not to be used.
+  struct OuterStateWithCorrections {
+    riemannFit::Vector2d point;
+    Eigen::Matrix<double, 5, 1> par;
+    Eigen::Matrix<double, 5, 5> cov;
+    int32_t qCharge;
+    int32_t mRef;
+    bool failed;
+  };
+
+  // The reference node of the outer fits with fitCorrections: the node before the last. Their covariance holds the true
+  // kink covariance of the last gap, so the direction at b comes from the last two nodes with its exact covariance.
+  template <int n>
+  constexpr int kOuterCorrectedReferenceNode = n - 2;
+
+  /*!
+    \brief The Broken Line fit with fitCorrections and its state at the outermost node b = n-1.
+
+    \param hits hits coordinates.
+    \param hits_ge hits covariance matrices.
+    \param fast_fit pre-fit result in the form (X0,Y0,R,tan(theta)).
+    \param bField B0, the field [GeV/cm] of the stored curvature kappa = B0 q/pT.
+    \param data PreparedBrokenLineDataMap and fitWs FitWorkspaceMap of the lane; their content on entry is not used.
+    \param ctx the model (FitContext), with fitCorrections set: the maps and bFieldOrigin, to which the field map is
+           normalized and from which the effective field of the fit is computed (outerEffectiveBField()).
+    \param result filled with the state (OuterStateWithCorrections).
+    \tparam kFloatWalk the material walk in single precision (segmentWalkFloat()) or in double precision; the default
+            is kOuterWalkFloat.
+    \param gapMoments with kPrecomputedWalk, the moments of the gaps between the hits from outerGapMoments(),
+           kGapMomentsDoubles per gap, gap g at gapMoments + g kGapMomentsDoubles; not read otherwise.
+    \tparam kPrecomputedWalk the moments of the gaps between the hits from gapMoments, or walked here; the default is
+            kOuterPrecomputedWalk.
+
+    \details The sequence: prepareBrokenLineDataOuter(); gapEloss(n-2) and gapEloss(n-1) saved; lineOnPreFitArcs(),
+    lineDipSteps(); circleFit(); its pivot test at kOuterPivotRoundings; the circle state at b from the chord (m, b),
+    m = n-2; the abscissae on the circle of that state; lineFit(); its pivot test; the line state at b, shifted by the
+    radial field's dip turn and z shift at b; the joint covariance. The node-0 results of circleFit() and lineFit() are
+    not used.
+  */
+  template <bool kFloatWalk = kOuterWalkFloat,
+            bool kPrecomputedWalk = kOuterPrecomputedWalk,
+            alpaka::concepts::Acc TAcc,
+            typename M3xN,
+            typename M6xN,
+            typename V4,
+            typename TData,
+            typename TWs,
+            int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void fitOuterWithCorrections(const TAcc& acc,
+                                                              const M3xN& hits,
+                                                              const M6xN& hits_ge,
+                                                              const V4& fast_fit,
+                                                              const double bField,
+                                                              TData& data,
+                                                              TWs& fitWs,
+                                                              const FitContext& ctx,
+                                                              OuterStateWithCorrections& result,
+                                                              const double* gapMoments = nullptr) {
+    static_assert(n <= kOuterPivotMaxNodes, "the pivot test of the outer fits is counted for kOuterPivotMaxNodes hits");
+    constexpr int b = n - 1;
+    constexpr int m = kOuterCorrectedReferenceNode<n>;
+    const double bEff = outerEffectiveBField(acc, hits, n, fast_fit, ctx.bFieldOrigin, ctx.bMap);
+    OuterTrackEnd trackEnd;
+    prepareBrokenLineDataOuter<kFloatWalk, kPrecomputedWalk>(
+        acc, hits, hits_ge, fast_fit, bEff, data, fitWs, ctx, trackEnd, gapMoments);
+    const double elossLastGap = fitWs.gapEloss()(n - 2), elossCumulative = fitWs.gapEloss()(n - 1);
+    if (!data.failed) {
+      lineOnPreFitArcs(acc, hits_ge, fast_fit, data, fitWs);
+    }
+    lineDipSteps(data, fitWs);
+    karimaki_circle_fit circleNode0;
+    CircleEstimate estimate{};  // value-initialized: circleFit() fills it only on its fitCorrections branch
+    circleFit(acc, hits, hits_ge, fast_fit, bEff, data, circleNode0, estimate, fitWs, ctx);
+
+    // the circle state at b
+    const double q = double(data.qCharge);
+    const double rad = fast_fit(2);
+    const double slope = -data.qCharge / fast_fit(3);
+    const double projection = kinkProjection(slope);
+    const double schur = estimate.schur;
+    if (!outerCirclePivotsSignificant(data, fitWs, rad, projection, schur)) {
+      data.failed = true;
+    }
+    const OuterChordEstimate chord = estimateCovarianceAt(data, fitWs, m, rad, projection, schur, trackEnd.arrival);
+    const OuterCircleEnd circleEnd =
+        outerCircleEnd(acc, hits, fast_fit, bEff, bField, ctx, elossLastGap, elossCumulative, data, fitWs);
+    OuterCircleState circle;
+    riemannFit::Matrix3d circleJacobian;
+    double gPhi = 0., kappaLocal = 0.;
+    outerCircleExtractionWithCorrections(
+        acc, hits, data, fitWs, m, rad, circleEnd, circle, circleJacobian, gPhi, kappaLocal);
+    const riemannFit::Matrix3d circleCov = outerChordCovariance(circleJacobian, gPhi, chord);
+
+    // the line on the abscissae of the circle of the outer state
+    riemannFit::Matrix3d toPerigee;
+    const FittedCircle fitted = outerStateCircle(acc, circle, kappaLocal, circleEnd.bScale, toPerigee);
+    const double cDip = 1. / alpaka::math::sqrt(acc, projection);
+    abscissaeOnFittedCircle(acc, hits, fitted, cDip, slope, data, fitWs);
+    const double sArcB = data.sTotal(b) / cDip - slope * hits(2, b);  // the arc of node b on that circle
+    riemannFit::LineFit lineNode0;
+    lineFit(acc, hits_ge, fast_fit, bEff, data, lineNode0, fitWs, ctx);
+    if (!outerLinePivotsSignificant(data, fitWs)) {
+      data.failed = true;
+    }
+    const double ds = data.sTotal(b) - data.sTotal(m);
+    const double t = (fitWs.lineU(b) - fitWs.lineU(m)) / ds;
+    const OuterLineChordEstimate lineChord = lineEstimateAt(data, fitWs, m, trackEnd.arrival);
+    riemannFit::Vector2d linePar;
+    riemannFit::Matrix2d lineJacobian;
+    outerLineExtractionWithJacobian(
+        t, fitWs.lineU(b), data.sTotal(b), sArcB, rotationMatrix(acc, slope), linePar, lineJacobian);
+    riemannFit::Matrix2d lineCov;
+    similarity(lineJacobian, outerLineChordCovariance(lineChord, ds), lineCov);
+
+    // the joint covariance
+    Eigen::Matrix<double, 2, 3> jac;
+    Eigen::Matrix<double, 3, 2> cross;
+    propagateOuterCircleIntoLine(hits_ge,
+                                 m,
+                                 q,
+                                 slope,
+                                 cDip,
+                                 t,
+                                 ds,
+                                 linePar(0),
+                                 schur,
+                                 lineJacobian,
+                                 toPerigee,
+                                 circleJacobian,
+                                 data,
+                                 fitWs,
+                                 jac,
+                                 cross);
+    outerJointCovariance(circleCov, lineCov, jac, cross, result.cov);
+    // the radial field's dip turn and z shift at b: the line is fitted on z' without them
+    result.par << circle.par(0), 0., circle.par(2), linePar(0) + projection * trackEnd.dLambda,
+        linePar(1) + trackEnd.dz;
+    result.point = circle.point;
+    result.qCharge = circle.qCharge;
+    result.mRef = m;
+    result.failed = data.failed;
+  }
+
+  // The outer-tracker strip rules of the vector-hit fit of the pixel-track CA (cms-sw#52511, the coarse-coordinate
+  // rule and the partner sensors) on the circle stage of the outer fits with fitCorrections: the same sequence as the
+  // kernel's application of the rule there (RecoTracker/PixelSeeding/plugins/alpaka/BrokenLineFitKernels.h,
+  // moveCoarseCoordinates), which LSTCore cannot include, except that the caller keeps its own copy of the hits as
+  // measured. On the circle's hits, hits_ge and pre-fit fast_fit, after lineOnPreFitArcs() and lineDipSteps():
+  // moved(0, i) is cleared; each partner (hasPartner) of a fit that has not failed is projected along the track onto
+  // the crossing of its sensor's plane (projectPartner); then, with move, the hits whose coarse axis has a transverse
+  // part (isCoarseCandidate) are moved along their strips to the crossing that the line of lineOnPreFitArcs() predicts,
+  // with the variance of that prediction along the strip (coarseCoordinateRule), and if a hit moved the pre-fit, its
+  // geometry and the dip-angle row are recomputed on the moved hits (fastFit, preFitGeometry, reprojectDipShift).
+  // Without move only the partners are projected: the partner measurement carries only the precise coordinate of the
+  // other sensor, so its coarse coordinate must be the track's crossing rather than its strip centre.
+  template <alpaka::concepts::Acc TAcc,
+            typename M3xN,
+            typename M6xN,
+            typename TSensors,
+            typename TPartners,
+            typename MMoved,
+            typename V4,
+            typename TData,
+            typename TWs,
+            int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void outerStripRules(const TAcc& acc,
+                                                      M3xN& hits,
+                                                      M6xN& hits_ge,
+                                                      const TSensors& sensors,
+                                                      TPartners& partners,
+                                                      MMoved& moved,
+                                                      V4& fast_fit,
+                                                      TData& data,
+                                                      TWs& fitWs,
+                                                      const bool move) {
+    int nCandidates = 0;
+    for (int i = 0; i < n; i++) {
+      moved(0, i) = 0.f;
+      const HitSensor sensor = sensors.sensor(i);
+      PartnerSensor partner = partners.partner(i);
+      if (!data.failed && hasPartner(partner)) {
+        projectPartner(acc, fast_fit, data, fitWs, i, hits(0, i), hits(1, i), hits(2, i), sensor, partner);
+        partners.setPartner(i, partner);
+      }
+      nCandidates += isCoarseCandidate(sensor) ? 1 : 0;
+    }
+    if (!move || nCandidates == 0 || data.failed) {
+      return;
+    }
+    if (coarseCoordinateRule(acc, hits, hits_ge, sensors, partners, moved, fast_fit, data, fitWs) == 0) {
+      return;
+    }
+    const double slopeMeasured = -data.qCharge / fast_fit(3);
+    fastFit(acc, hits, fast_fit);
+    preFitGeometry(acc, hits, fast_fit, data);
+    reprojectDipShift(acc, slopeMeasured, -data.qCharge / fast_fit(3), fitWs);
+  }
+
+  /*!
+    \brief fitOuterWithCorrections() with the outer-tracker strip rules of cms-sw#52511 on its circle stage.
+
+    \param sensors, partners, moved the strip-rule records of the fit's hits: sensors.sensor(i) (HitSensor; sig2s = 0
+           for a hit the coarse-coordinate rule does not take), partners.partner(i) and partners.measurement(i)
+           (PartnerSensor, PartnerMeasurement; sig2m = 0 without a partner), written by the fit, and moved(0, i),
+           written by the fit; the interface of the rules' records in the vector-hit fit.
+    \param move the coarse-coordinate rule moves the hits along their strips (outerStripRules()); false: the partners
+           only.
+
+    The other parameters and the result are those of fitOuterWithCorrections(). The sequence is the same, except that
+    after lineDipSteps() the circle stage runs on copies of the hits, their covariances and the pre-fit:
+    outerStripRules() on the copies, partnerMeasurements() on the copied pre-fit, circleFit() with the rules
+    (combinePartners()), the circle state at b from the copies; the line stage takes the hits as measured with the
+    copied pre-fit, and propagateOuterCircleIntoLine() the rules' crossShare(), as the vector-hit fit's line stage.
+    With move, z_e and its row of the Jacobian are taken at the arc of the state's point, on the ray of the moved node
+    b, so that the reported point and z_e lie on one helix. With no rule active (every sig2s and partner sig2m zero)
+    every value equals fitOuterWithCorrections()'s. Kept apart from that function so that the fits without the rules
+    compile from unchanged code.
+  */
+  template <bool kFloatWalk = kOuterWalkFloat,
+            bool kPrecomputedWalk = kOuterPrecomputedWalk,
+            alpaka::concepts::Acc TAcc,
+            typename M3xN,
+            typename M6xN,
+            typename V4,
+            typename TSensors,
+            typename TPartners,
+            typename MMoved,
+            typename TData,
+            typename TWs,
+            int n = TData::kN>
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void fitOuterWithCorrectionsAndStripRules(const TAcc& acc,
+                                                                           const M3xN& hits,
+                                                                           const M6xN& hits_ge,
+                                                                           const V4& fast_fit,
+                                                                           const double bField,
+                                                                           TData& data,
+                                                                           TWs& fitWs,
+                                                                           const FitContext& ctx,
+                                                                           const TSensors& sensors,
+                                                                           TPartners& partners,
+                                                                           MMoved& moved,
+                                                                           const bool move,
+                                                                           OuterStateWithCorrections& result,
+                                                                           const double* gapMoments = nullptr) {
+    static_assert(n <= kOuterPivotMaxNodes, "the pivot test of the outer fits is counted for kOuterPivotMaxNodes hits");
+    constexpr int b = n - 1;
+    constexpr int m = kOuterCorrectedReferenceNode<n>;
+    const double bEff = outerEffectiveBField(acc, hits, n, fast_fit, ctx.bFieldOrigin, ctx.bMap);
+    OuterTrackEnd trackEnd;
+    prepareBrokenLineDataOuter<kFloatWalk, kPrecomputedWalk>(
+        acc, hits, hits_ge, fast_fit, bEff, data, fitWs, ctx, trackEnd, gapMoments);
+    const double elossLastGap = fitWs.gapEloss()(n - 2), elossCumulative = fitWs.gapEloss()(n - 1);
+    if (!data.failed) {
+      lineOnPreFitArcs(acc, hits_ge, fast_fit, data, fitWs);
+    }
+    lineDipSteps(data, fitWs);
+
+    // the circle stage on the moved hits and with the partners; the hits as measured stay for the line stage
+    typename M3xN::PlainObject hitsCircle = hits;
+    typename M6xN::PlainObject hitsGeCircle = hits_ge;
+    typename V4::PlainObject fastFitCircle = fast_fit;
+    outerStripRules(acc, hitsCircle, hitsGeCircle, sensors, partners, moved, fastFitCircle, data, fitWs, move);
+    partnerMeasurements(acc, fastFitCircle, sensors, partners);
+    const CoarseHitsLane<TSensors, MMoved, TPartners> rules{sensors, moved, partners};
+    karimaki_circle_fit circleNode0;
+    CircleEstimate estimate{};  // value-initialized: circleFit() fills it only on its fitCorrections branch
+    circleFit(acc, hitsCircle, hitsGeCircle, fastFitCircle, bEff, data, circleNode0, estimate, fitWs, ctx, rules);
+
+    // the circle state at b
+    const double q = double(data.qCharge);
+    const double rad = fastFitCircle(2);
+    const double slope = -data.qCharge / fastFitCircle(3);
+    const double projection = kinkProjection(slope);
+    const double schur = estimate.schur;
+    if (!outerCirclePivotsSignificant(data, fitWs, rad, projection, schur)) {
+      data.failed = true;
+    }
+    const OuterChordEstimate chord = estimateCovarianceAt(data, fitWs, m, rad, projection, schur, trackEnd.arrival);
+    const OuterCircleEnd circleEnd =
+        outerCircleEnd(acc, hitsCircle, fastFitCircle, bEff, bField, ctx, elossLastGap, elossCumulative, data, fitWs);
+    OuterCircleState circle;
+    riemannFit::Matrix3d circleJacobian;
+    double gPhi = 0., kappaLocal = 0.;
+    outerCircleExtractionWithCorrections(
+        acc, hitsCircle, data, fitWs, m, rad, circleEnd, circle, circleJacobian, gPhi, kappaLocal);
+    const riemannFit::Matrix3d circleCov = outerChordCovariance(circleJacobian, gPhi, chord);
+
+    // the line on the abscissae of the circle of the outer state, on the hits as measured
+    riemannFit::Matrix3d toPerigee;
+    const FittedCircle fitted = outerStateCircle(acc, circle, kappaLocal, circleEnd.bScale, toPerigee);
+    const double cDip = 1. / alpaka::math::sqrt(acc, projection);
+    // The state's point is the crossing of the ray of the circle stage's node b with that circle. With the move, that
+    // node is the last hit moved along its strip, whose ray crosses the circle up to half a strip along the track from
+    // the crossing of the measured hit's ray, so z_e is evaluated at the arc of the moved node b (and its derivative
+    // replaces node b's in the z_e row of jac below); the line is fitted on the abscissae of the hits as measured.
+    double sArcState = 0.;
+    riemannFit::Vector3d dsdcState = riemannFit::Vector3d::Zero();
+    if (move) {
+      abscissaeOnFittedCircle(acc, hitsCircle, fitted, cDip, slope, data, fitWs);
+      sArcState = data.sTotal(b) / cDip - slope * hitsCircle(2, b);
+      dsdcState << data.dsdPhi()(b), fitWs.dsdD()(b), fitWs.dsdRho()(b);
+    }
+    abscissaeOnFittedCircle(acc, hits, fitted, cDip, slope, data, fitWs);
+    // the arc of the state's point on that circle
+    const double sArcB = move ? sArcState : data.sTotal(b) / cDip - slope * hits(2, b);
+    riemannFit::LineFit lineNode0;
+    lineFit(acc, hits_ge, fastFitCircle, bEff, data, lineNode0, fitWs, ctx);
+    if (!outerLinePivotsSignificant(data, fitWs)) {
+      data.failed = true;
+    }
+    const double ds = data.sTotal(b) - data.sTotal(m);
+    const double t = (fitWs.lineU(b) - fitWs.lineU(m)) / ds;
+    const OuterLineChordEstimate lineChord = lineEstimateAt(data, fitWs, m, trackEnd.arrival);
+    riemannFit::Vector2d linePar;
+    riemannFit::Matrix2d lineJacobian;
+    outerLineExtractionWithJacobian(
+        t, fitWs.lineU(b), data.sTotal(b), sArcB, rotationMatrix(acc, slope), linePar, lineJacobian);
+    riemannFit::Matrix2d lineCov;
+    similarity(lineJacobian, outerLineChordCovariance(lineChord, ds), lineCov);
+
+    // the joint covariance
+    Eigen::Matrix<double, 2, 3> jac;
+    Eigen::Matrix<double, 3, 2> cross;
+    propagateOuterCircleIntoLine(hits_ge,
+                                 m,
+                                 q,
+                                 slope,
+                                 cDip,
+                                 t,
+                                 ds,
+                                 linePar(0),
+                                 schur,
+                                 lineJacobian,
+                                 toPerigee,
+                                 circleJacobian,
+                                 data,
+                                 fitWs,
+                                 jac,
+                                 cross,
+                                 rules);
+    if (move) {
+      // z_e follows the arc of the state's point: its term cot(theta) dS/dp is that of the moved node b's ray, not that
+      // of the measured hit's ray, which propagateOuterCircleIntoLine() took with the line's abscissae
+      const riemannFit::Vector3d dsdcMeasured(data.dsdPhi()(b), fitWs.dsdD()(b), fitWs.dsdRho()(b));
+      jac.row(1).noalias() += (linePar(0) * (dsdcState - dsdcMeasured)).transpose() * toPerigee;
+    }
+    outerJointCovariance(circleCov, lineCov, jac, cross, result.cov);
+    // the radial field's dip turn and z shift at b: the line is fitted on z' without them
+    result.par << circle.par(0), 0., circle.par(2), linePar(0) + projection * trackEnd.dLambda,
+        linePar(1) + trackEnd.dz;
+    result.point = circle.point;
+    result.qCharge = circle.qCharge;
+    result.mRef = m;
+    result.failed = data.failed;
+  }
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::brokenline
 
 #endif  // RecoTracker_PixelTrackFitting_interface_alpaka_BrokenLine_h

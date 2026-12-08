@@ -38,10 +38,13 @@
   <use name="Geometry/Records"/>
   <use name="HeterogeneousCore/AlpakaCore"/>
   <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
   <use name="RecoLocalTracker/Phase2TrackerRecHits"/>
   <use name="RecoLocalTracker/Records"/>
   <use name="RecoTracker/LST"/>
   <use name="RecoTracker/LSTCore"/>
+  <use name="RecoTracker/PixelTrackFitting"/>
   <use name="RecoTracker/Record"/>
   <flags ALPAKA_BACKENDS="1"/>
   <flags EDM_PLUGIN="1"/>
@@ -74,7 +77,8 @@
   <use name="RecoLocalTracker/Records"/>
   <use name="RecoTracker/LST"/>
   <use name="RecoTracker/LSTCore" source_only="1"/>
-  <use name="RecoTracker/PixelTrackFitting" source_only="1"/>
+  <use name="RecoTracker/PixelTrackFitting"/>
+  <use name="RecoTracker/Record"/>
   <use name="TrackingTools/GeomPropagators"/>
   <use name="TrackingTools/Records"/>
   <use name="TrackingTools/TrajectoryState"/>

@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 #include <alpaka/alpaka.hpp>
 
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
+#include "HeterogeneousCore/AlpakaInterface/interface/memory.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/prefixScan.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/warpsize.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/workdivision.h"
@@ -323,6 +325,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
         view.covCircle()[row][k] = fitted.covCircle[k];
       for (int k = 0; k < 3; ++k)
         view.covLine()[row][k] = fitted.covLine[k];
+      for (int k = 0; k < 6; ++k)
+        view.covCircleLine()[row][k] = state.covCircleLine[k];
       out.charge() = fitted.charge;
       out.nFit() = state.nFit;
       out.refFallback() = state.refFallback;
@@ -339,13 +343,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                                     PixelSegmentCandidate const* candidates,
                                     uint32_t nTracks,
                                     uint32_t const* seedIndex,
-                                    Counters const* counters) const {
+                                    Counters const* counters,
+                                    bool fitCorrections) const {
         auto state = seedStates.state();
         auto itState = seedStates.itState();
         auto extra = seedStates.extra();
         if (once_per_grid(acc)) {
           state.B() = bField;
           itState.B() = bField;
+          state.fitCorrections() = fitCorrections ? 1 : 0;
+          itState.fitCorrections() = fitCorrections ? 1 : 0;
           extra.nTracks() = nTracks;
           extra.nNotFitted() = counters->nNotFitted;
           extra.nNonFinite() = counters->nNonFinite;
@@ -366,6 +373,56 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
           fillSeedState(state, row, states[track], row);
           fillSeedState(itState, row, itStates[track], row);
           extra[row].nITHits() = candidates[track].nITHits;
+        }
+      }
+    };
+
+    // The number of hits of the fits of list `list`: kITFitHits for the inner-tracker-only fits, then the fit sizes.
+    ALPAKA_FN_HOST_ACC constexpr uint32_t fitHitsOfList(uint32_t list) {
+      return list == ::lstInputDevice::kITFitList ? ::lstInputDevice::kITFitHits
+                                                  : ::lstInputDevice::kMinFitHits + 2 * (list - 1);
+    }
+
+    // the gaps between consecutive fit hits of the fits of every list, per track
+    constexpr uint32_t gapsPerTrackOfAllLists() {
+      uint32_t gaps = 0;
+      for (uint32_t list = 0; list < ::lstInputDevice::kNumFitLists; ++list)
+        gaps += fitHitsOfList(list) - 1;
+      return gaps;
+    }
+    static_assert(fitHitsOfList(::lstInputDevice::kNumFitLists - 1) == ::lstInputDevice::kMaxFitHits);
+
+    // One thread per gap between consecutive fit hits of every fit with the corrections, for the precomputed material
+    // walk (brokenline::kOuterPrecomputedWalk): the moments of the gap's chord into gapMoments, at the slots of its
+    // track (kGapMomentsPerTrack doubles per track; the full fit's gaps first, then the inner-tracker-only fit's). The
+    // threads run over the lists in order, nTracks * (nFit - 1) threads per list of fits of nFit hits; the list sizes
+    // are known on the device only, so the threads beyond the size of their list return at once. Each thread walks one
+    // chord, so many more threads read the material map at once than the fit kernels, one thread per track, have.
+    struct FitGapMomentsKernel {
+      ALPAKA_FN_ACC void operator()(Acc1D const& acc,
+                                    FitInput const* inputs,
+                                    uint32_t nTracks,
+                                    uint32_t const* lists,
+                                    Counters const* counters,
+                                    ::lst::FitCorrectionMaps maps,
+                                    double* gapMoments) const {
+        constexpr uint32_t kGapsPerTrack = gapsPerTrackOfAllLists();
+        for (uint32_t i : uniform_elements(acc, nTracks * kGapsPerTrack)) {
+          uint32_t list = 0, gaps = fitHitsOfList(0) - 1, index = i;
+          while (index >= nTracks * gaps) {
+            index -= nTracks * gaps;
+            ++list;
+            gaps = fitHitsOfList(list) - 1;
+          }
+          const uint32_t entry = index / gaps, gap = index % gaps;
+          if (entry >= counters->listSize[list])
+            continue;
+          const uint32_t track = lists[list * nTracks + entry];
+          const bool itOnly = list == ::lstInputDevice::kITFitList;
+          double* out = gapMoments + track * kGapMomentsPerTrack + (itOnly ? kITGapMomentsOffset : 0) +
+                        gap * ::ALPAKA_ACCELERATOR_NAMESPACE::brokenline::kGapMomentsDoubles;
+          ::ALPAKA_ACCELERATOR_NAMESPACE::lst::fitGapMoments(
+              acc, itOnly ? inputs[track].itHits : inputs[track].hits, gap, maps, out);
         }
       }
     };
@@ -420,14 +477,35 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     uint32_t const* lists,
                     Counters* counters,
                     FittedState* states,
-                    FittedState* itStates) {
-    fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates);
-    fitTracks<4>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<12>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<14>(queue, nTracks, inputs, bField, lists, counters, states);
+                    FittedState* itStates,
+                    bool fitCorrections,
+                    ::lst::FitCorrectionMaps const& maps) {
+    // The precomputed material walk: the moments of every gap of every fit, in a buffer of the event that is freed in
+    // queue order after the fits that read it. One thread per gap. The gap kernel is compiled with either setting of
+    // brokenline::kOuterPrecomputedWalk and launched only with true.
+    std::optional<device_buffer<Device, double[]>> gapMoments;
+    if (::ALPAKA_ACCELERATOR_NAMESPACE::brokenline::kOuterPrecomputedWalk && fitCorrections && nTracks > 0) {
+      gapMoments.emplace(make_device_buffer<double[]>(queue, nTracks * kGapMomentsPerTrack));
+      constexpr uint32_t kThreads = 256;
+      const uint32_t nThreads = nTracks * gapsPerTrackOfAllLists();
+      alpaka::exec<Acc1D>(queue,
+                          make_workdiv<Acc1D>(divide_up_by(nThreads, kThreads), kThreads),
+                          FitGapMomentsKernel{},
+                          inputs,
+                          nTracks,
+                          lists,
+                          counters,
+                          maps,
+                          gapMoments->data());
+    }
+    double const* gaps = gapMoments ? gapMoments->data() : nullptr;
+    fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates, fitCorrections, maps, gaps);
+    fitTracks<4>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    fitTracks<12>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
+    fitTracks<14>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
     static_assert(::lstInputDevice::kNumFitSizes == 6 && ::lstInputDevice::kMinFitHits == 4 &&
                       ::lstInputDevice::kMaxFitHits == 14,
                   "one fitTracks call and one compilation unit per fit size");
@@ -517,7 +595,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                       PixelSegmentCandidate const* candidates,
                       uint32_t nTracks,
                       uint32_t const* seedIndex,
-                      Counters const* counters) {
+                      Counters const* counters,
+                      bool fitCorrections) {
     constexpr uint32_t kThreads = 256;
     // at least one block, for the per-event scalars
     alpaka::exec<Acc1D>(queue,
@@ -530,7 +609,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                         candidates,
                         nTracks,
                         seedIndex,
-                        counters);
+                        counters,
+                        fitCorrections);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice

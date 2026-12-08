@@ -66,47 +66,95 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     uint32_t nNotFittedPLS, nTooFewHits, nNonFinite, nChargeMismatch, nNonPositiveVariance;
   };
 
+  // The outer-tracker strip rules of the fit with the corrections, as in the Broken Line fit of the vector-hit CA
+  // (cms-sw#52511):
+  //   move      every OT hit whose strip has a transverse direction is moved along its strip to the crossing that the
+  //             line fitted before the circle predicts, with the variance of that prediction along the strip, where it
+  //             is smaller than the strip's: the circle then sees the track's crossing instead of the strip centre;
+  //   partners  each double-sided OT module is one fitted node, the hit on its other sensor entering the circle fit as
+  //             a measurement of its precise coordinate only (combineSensors in collectHits), so that the coarse
+  //             coordinate the two sensors share is counted once.
+  // Both off: the fit without the rules.
+  struct StripRuleOptions {
+    bool move = false;
+    bool partners = false;
+    ALPAKA_FN_HOST_ACC constexpr bool any() const { return move || partners; }
+  };
+
+  // the strip-rule records of the fit of one track candidate (::lst::StripRuleRecords)
+  using StripRuleRecords = ::lst::StripRuleRecords<kMaxFitHits>;
+
   // The device buffers the fit works in, allocated by the caller for nTCs track candidates: inputs and states hold
-  // nTCs entries, lists kNumFitSizes lists of nTCs entries, counters one entry.
+  // nTCs entries, lists kNumFitSizes lists of nTCs entries, counters one entry; stripRules nTCs entries when a strip
+  // rule is on (StripRuleOptions::any()), null otherwise.
   struct Scratch {
     FitInput* inputs;
     ::lst::FittedState* states;
     uint32_t* lists;
     Counters* counters;
+    StripRuleRecords* stripRules = nullptr;
   };
 
   // The seed states of the first nTCs track candidates of `candidates` into `seedStates` (nTCs rows),
-  // with the hits of `input` and the covariances of its OT hits computed from `otHits`.
+  // with the hits of `input` and the covariances of its OT hits computed from `otHits`; with the fit corrections and
+  // the maps of `maps` if fitCorrections. With the fit corrections and the precomputed material walk
+  // (brokenline::kOuterPrecomputedWalk), a kernel walks the material between consecutive fit hits of every fit first,
+  // one thread per gap, into a buffer of the event that the fits read. fitBothHitsOfOTModules: fit both hits of every
+  // double-sided OT module of a candidate, or only the inner one except in the outermost OT module (collectHits).
+  // stripRules: the strip rules (StripRuleOptions), only with fitCorrections and, for partners, with
+  // fitBothHitsOfOTModules; scratch.stripRules must then hold nTCs records.
   void fitSeedStates(Queue& queue,
                      ::lst::LSTInputConstView input,
                      ::lst::OTHitCovarianceInputs const& otHits,
                      ::lst::TrackCandidatesBaseConst candidates,
                      uint32_t nTCs,
                      ::lst::TCSeedStatesView seedStates,
-                     Scratch const& scratch);
+                     Scratch const& scratch,
+                     bool fitCorrections = false,
+                     ::lst::FitCorrectionMaps const& maps = {},
+                     bool fitBothHitsOfOTModules = true,
+                     StripRuleOptions const& stripRules = {});
 
   // The steps of fitSeedStates.
   // Per track candidate: the hit selection, the hits of its fit and its entry in the list of its fit size, or for a
-  // candidate that is not fitted an unfit state and its counter. The counters must be zero.
+  // candidate that is not fitted an unfit state and its counter. The counters must be zero. With a strip rule on, also
+  // the strip-rule records of the fit hits into scratch.stripRules, and with stripRules.partners the selection with one
+  // node per double-sided OT module and its partner.
   void prepareFits(Queue& queue,
                    ::lst::LSTInputConstView input,
                    ::lst::OTHitCovarianceInputs const& otHits,
                    ::lst::TrackCandidatesBaseConst candidates,
                    uint32_t nTCs,
-                   Scratch const& scratch);
+                   Scratch const& scratch,
+                   bool fitBothHitsOfOTModules,
+                   StripRuleOptions const& stripRules = {});
 
-  // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections.
-  // One instantiation per compilation unit.
+  // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections; with the
+  // fit corrections and the maps of `maps` if fitCorrections (the fit kernel of each setting is chosen at run time).
+  // One instantiation per compilation unit. gapMoments, read only with the fit corrections and the precomputed
+  // material walk (brokenline::kOuterPrecomputedWalk): the moments of the gaps between the fit hits of every track
+  // candidate, kGapMomentsOfFit<kMaxFitHits> doubles per candidate (fitSeedStates); nullptr
+  // otherwise. With fitCorrections and a strip rule on, the fit kernel with the strip rules, which reads the records of
+  // scratch.stripRules (one more kernel instantiation per fit size).
   template <uint32_t N>
-  void fitCandidates(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, Scratch const& scratch);
+  void fitCandidates(Queue& queue,
+                     ::lst::HitsBaseConst hits,
+                     uint32_t nTCs,
+                     Scratch const& scratch,
+                     bool fitCorrections,
+                     ::lst::FitCorrectionMaps const& maps,
+                     double const* gapMoments,
+                     StripRuleOptions const& stripRules);
 
-  // The rows and the per-event scalars of the product.
+  // The rows and the per-event scalars of the product; the scalar fitCorrections is 1 when the fits ran with the fit
+  // corrections.
   void fillSeedStates(Queue& queue,
                       ::lst::HitsBaseConst hits,
                       ::lst::TrackCandidatesBaseConst candidates,
                       uint32_t nTCs,
                       ::lst::TCSeedStatesView seedStates,
-                      Scratch const& scratch);
+                      Scratch const& scratch,
+                      bool fitCorrections);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState
 

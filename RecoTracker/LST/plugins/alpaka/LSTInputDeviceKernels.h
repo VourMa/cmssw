@@ -144,8 +144,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                      uint32_t* lists,
                      Counters* counters);
 
-  // The Broken Line Fit of the tracks in list fitList(N): the full fits of N hits into states. One instantiation per
-  // fit size, each in its own compilation unit.
+  // The Broken Line Fit of the tracks in list fitList(N): the full fits of N hits into states, with the fit
+  // corrections and the maps of `maps` if fitCorrections (the fit kernel of each setting is chosen at run time). One
+  // instantiation per fit size, each in its own compilation unit. gapMoments, read only with the fit corrections and
+  // the precomputed material walk (brokenline::kOuterPrecomputedWalk): the moments of the gaps between the fit hits
+  // of every track, kGapMomentsPerTrack doubles per track (fitAllTracks); nullptr otherwise.
   template <uint32_t N>
   void fitTracks(Queue& queue,
                  uint32_t nTracks,
@@ -153,19 +156,28 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                  float bField,
                  uint32_t const* lists,
                  Counters* counters,
-                 FittedState* states);
+                 FittedState* states,
+                 bool fitCorrections,
+                 ::lst::FitCorrectionMaps const& maps,
+                 double const* gapMoments);
 
-  // The Broken Line Fit of the tracks in list kITFitList: the inner-tracker-only fits into itStates, in a
-  // compilation unit of their own.
+  // The Broken Line Fit of the tracks in list kITFitList: the inner-tracker-only fits into itStates, with the fit
+  // corrections and gapMoments as fitTracks, in a compilation unit of their own.
   void fitInnerTrackerTracks(Queue& queue,
                              uint32_t nTracks,
                              FitInput const* inputs,
                              float bField,
                              uint32_t const* lists,
                              Counters* counters,
-                             FittedState* itStates);
+                             FittedState* itStates,
+                             bool fitCorrections,
+                             ::lst::FitCorrectionMaps const& maps,
+                             double const* gapMoments);
 
-  // Every fit of the producer: the inner-tracker-only fits, then the full fits of each fit size, the smallest first.
+  // Every fit of the producer: the inner-tracker-only fits, then the full fits of each fit size, the smallest first;
+  // with the fit corrections and the maps of `maps` if fitCorrections. With the fit corrections and the precomputed
+  // material walk (brokenline::kOuterPrecomputedWalk), a kernel walks the material between consecutive fit hits of
+  // every fit first, one thread per gap, into a buffer of the event that the fits read.
   void fitAllTracks(Queue& queue,
                     uint32_t nTracks,
                     FitInput const* inputs,
@@ -173,7 +185,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     uint32_t const* lists,
                     Counters* counters,
                     FittedState* states,
-                    FittedState* itStates);
+                    FittedState* itStates,
+                    bool fitCorrections = false,
+                    ::lst::FitCorrectionMaps const& maps = {});
 
   // Per track with a full state of status kOk: the closest approach to the beam line and the pLS. tracks is the
   // pixel-track SoA of prepareTracks, whose state gives the closest approach.
@@ -209,7 +223,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     uint32_t const* segmentIndex,
                     uint32_t const* hitOffset);
 
-  // the seed-state product: one row per seed at its seed index, and the per-event counters
+  // the seed-state product: one row per seed at its seed index, the per-event counters, and the scalar
+  // fitCorrections, 1 when the fits ran with the fit corrections
   void fillSeedStates(Queue& queue,
                       ::lst::PixelSeedStatesView seedStates,
                       float bField,
@@ -218,7 +233,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                       PixelSegmentCandidate const* candidates,
                       uint32_t nTracks,
                       uint32_t const* seedIndex,
-                      Counters const* counters);
+                      Counters const* counters,
+                      bool fitCorrections = false);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice
 

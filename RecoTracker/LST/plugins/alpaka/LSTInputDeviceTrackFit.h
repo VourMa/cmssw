@@ -32,6 +32,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
   using ::ALPAKA_ACCELERATOR_NAMESPACE::lst::checkState;
   using ::ALPAKA_ACCELERATOR_NAMESPACE::lst::fitState;
   using ::ALPAKA_ACCELERATOR_NAMESPACE::lst::setUnfit;
+
+  // The precomputed material walk of the fits with the corrections (brokenline::kOuterPrecomputedWalk): the moments of
+  // the gaps between the fit hits of a track, in slots of kGapMomentsPerTrack doubles per track. A track has a full fit
+  // and may have an inner-tracker-only fit too, so its slots hold the gaps of a full fit of kMaxFitHits hits, then
+  // from kITGapMomentsOffset those of the inner-tracker-only fit.
+  constexpr uint32_t kITGapMomentsOffset = ::ALPAKA_ACCELERATOR_NAMESPACE::lst::kGapMomentsOfFit<kMaxFitHits>;
+  constexpr uint32_t kGapMomentsPerTrack =
+      kITGapMomentsOffset + ::ALPAKA_ACCELERATOR_NAMESPACE::lst::kGapMomentsOfFit<kITFitHits>;
   // the global covariance of a hit from its module frame, shared with the fit of the track candidates
   using ::lst::hitCovariance;
 

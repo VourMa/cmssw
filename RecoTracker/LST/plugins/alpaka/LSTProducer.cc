@@ -22,12 +22,19 @@
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/global/EDProducer.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 
+#include "MagneticField/Engine/interface/MagneticField.h"
+#include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 #include "RecoLocalTracker/Phase2TrackerRecHits/interface/alpaka/Phase2OTModuleParamsCollection.h"
 #include "RecoLocalTracker/Records/interface/TkPhase2OTCPERecord.h"
 #include "RecoTracker/LSTCore/interface/OTHitCovariance.h"
+#include "RecoTracker/LSTCore/interface/SeedStateFitTypes.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TCSeedStatesDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesDeviceCollection.h"
 
+#include "RecoTracker/PixelTrackFitting/interface/alpaka/BLBFieldMapDevice.h"
+#include "RecoTracker/PixelTrackFitting/interface/alpaka/BLMaterialMapDevice.h"
+#include "RecoTracker/Record/interface/BLBFieldMapRecord.h"
+#include "RecoTracker/Record/interface/BLMaterialMapRecord.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE {
@@ -43,6 +50,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           produceTCSeedStates_(config.getParameter<bool>("produceTCSeedStates")),
+          useFitCorrections_(produceTCSeedStates_ && config.getParameter<bool>("useFitCorrections")),
+          fitBothHitsOfOTModules_(!produceTCSeedStates_ || config.getParameter<bool>("fitBothHitsOfOTModules")),
+          moveOTHitsAlongStrips_(produceTCSeedStates_ && config.getParameter<bool>("moveOTHitsAlongStrips")),
+          combineOTModuleSensors_(produceTCSeedStates_ && config.getParameter<bool>("combineOTModuleSensors")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           otRecHitsSoAToken_(produceTCSeedStates_ ? device::EDGetToken<reco::Phase2OTRecHitsSoACollection>{consumes(
                                                         config.getParameter<edm::InputTag>("otRecHitsSoA"))}
@@ -51,9 +62,25 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           otModulesToken_(produceTCSeedStates_
                               ? OTModulesToken{esConsumes(config.getParameter<edm::ESInputTag>("otModuleParams"))}
                               : OTModulesToken{}),
+          magneticFieldToken_(useFitCorrections_
+                                  ? edm::ESGetToken<MagneticField, IdealMagneticFieldRecord>{esConsumes()}
+                                  : edm::ESGetToken<MagneticField, IdealMagneticFieldRecord>{}),
+          materialMapToken_(useFitCorrections_ ? MaterialMapToken{esConsumes()} : MaterialMapToken{}),
+          bFieldMapToken_(useFitCorrections_ ? BFieldMapToken{esConsumes()} : BFieldMapToken{}),
           lstOutputToken_{produces()},
           tcSeedStatesToken_(produceTCSeedStates_ ? device::EDPutToken<lst::TCSeedStatesDeviceCollection>{produces()}
-                                                  : device::EDPutToken<lst::TCSeedStatesDeviceCollection>{}) {}
+                                                  : device::EDPutToken<lst::TCSeedStatesDeviceCollection>{}) {
+      // the strip rules act on the circle stage of the fit with the corrections, and the partners replace the
+      // selection of one hit per module, which keeps no partner
+      if ((moveOTHitsAlongStrips_ || combineOTModuleSensors_) && !useFitCorrections_)
+        throw edm::Exception(edm::errors::Configuration)
+            << "LSTProducer: moveOTHitsAlongStrips and combineOTModuleSensors act on the seed-state fit with the "
+               "corrections and need useFitCorrections";
+      if (combineOTModuleSensors_ && !fitBothHitsOfOTModules_)
+        throw edm::Exception(edm::errors::Configuration)
+            << "LSTProducer: combineOTModuleSensors makes its own selection of the hits of the double-sided OT "
+               "modules and needs fitBothHitsOfOTModules";
+    }
 
     void produce(edm::StreamID sid, device::Event& iEvent, const device::EventSetup& iSetup) const override {
       lst::LST lst;
@@ -77,6 +104,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
             ::lst::OTHitCovarianceInputs{otRecHits, iSetup.getData(otModulesToken_).const_view()});
       }
 
+      // The device copies of the two maps, const ES products. bFieldOrigin is the field to which the field map is
+      // normalized: the field of the fit, which the LST input carries and which hltInputLST takes from the same
+      // magnetic field as here.
+      std::optional<::lst::FitCorrectionMaps> fitCorrectionMaps;
+      if (useFitCorrections_) {
+        const auto bField = static_cast<float>(1. / iSetup.getData(magneticFieldToken_).inverseBzAtOriginInGeV());
+        fitCorrectionMaps.emplace(::lst::FitCorrectionMaps{iSetup.getData(materialMapToken_).data(),
+                                                           iSetup.getData(bFieldMapToken_).data(),
+                                                           static_cast<double>(bField)});
+      }
+
       lst.run(iEvent.queue(),
               verbose_,
               ptCut_,
@@ -85,7 +123,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               &lstInputDC,
               nopLSDupClean_,
               tcpLSTriplets_,
-              tcSeedStateOTHits ? &*tcSeedStateOTHits : nullptr);
+              tcSeedStateOTHits ? &*tcSeedStateOTHits : nullptr,
+              fitCorrectionMaps ? &*fitCorrectionMaps : nullptr,
+              fitBothHitsOfOTModules_,
+              moveOTHitsAlongStrips_,
+              combineOTModuleSensors_);
 
       // Output
       auto lstTrackCandidates = lst.getTrackCandidates();
@@ -122,11 +164,40 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "the OT module table of Phase2OTModuleParamsESProducerAlpaka, the one otRecHitsSoA was made with: the "
               "local variances and frame of each OT module, by the rechits' moduleIndex; read only with "
               "produceTCSeedStates");
+      desc.add<bool>("useFitCorrections", false)
+          ->setComment(
+              "fit the seed states of the track candidates with the corrections of the BrokenLine fit of the "
+              "pixel-track CA (material map, (Bz, Br) field map, energy loss), which needs the two map ES products; "
+              "must equal the setting of the producer of lstInput; read only with produceTCSeedStates");
+      desc.add<bool>("fitBothHitsOfOTModules", true)
+          ->setComment(
+              "fit the seed state of a track candidate with both hits (the two sensors) of every double-sided OT "
+              "module it crosses; false: only the hit of the inner sensor of each module, except in the outermost "
+              "OT module, whose two hits are kept so that the state sits on the same last hit; the pixel hits and "
+              "the hits of the pixel tracks are always fitted; read only with produceTCSeedStates");
+      desc.add<bool>("moveOTHitsAlongStrips", false)
+          ->setComment(
+              "in the seed-state fit of the track candidates with useFitCorrections, move every OT hit whose strip has "
+              "a transverse direction along its strip to the crossing predicted by the line fitted before the circle, "
+              "with the variance of that prediction along the strip where it is smaller than the strip's (the "
+              "coarse-coordinate rule of the Broken Line fit of the vector-hit CA, cms-sw#52511): an endcap strip "
+              "hit otherwise enters the circle at its strip centre; needs useFitCorrections; read only with "
+              "produceTCSeedStates");
+      desc.add<bool>("combineOTModuleSensors", false)
+          ->setComment(
+              "in the seed-state fit of the track candidates with useFitCorrections, fit each double-sided OT module "
+              "as one node, its other sensor entering the circle fit as a measurement of its precise coordinate only "
+              "(the partner combination of cms-sw#52511), so that the coarse coordinate the two sensors share is "
+              "counted once: the inner hit of every module but the outermost one is the node; in the outermost module "
+              "the outer hit (the state's) when it is no coarser along its strip than the inner one, else both hits "
+              "stay nodes; needs useFitCorrections and fitBothHitsOfOTModules; read only with produceTCSeedStates");
       descriptions.addWithDefaultLabel(desc);
     }
 
   private:
     using OTModulesToken = device::ESGetToken<Phase2OTModuleParamsCollection, TkPhase2OTCPERecord>;
+    using MaterialMapToken = device::ESGetToken<BLMaterialMapDevice, BLMaterialMapRecord>;
+    using BFieldMapToken = device::ESGetToken<BLBFieldMapDevice, BLBFieldMapRecord>;
 
     const bool verbose_;
     const double ptCut_;
@@ -135,10 +206,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool nopLSDupClean_;
     const bool tcpLSTriplets_;
     const bool produceTCSeedStates_;
+    const bool useFitCorrections_;
+    const bool fitBothHitsOfOTModules_;
+    const bool moveOTHitsAlongStrips_;
+    const bool combineOTModuleSensors_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::EDGetToken<reco::Phase2OTRecHitsSoACollection> otRecHitsSoAToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;
     const OTModulesToken otModulesToken_;
+    const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> magneticFieldToken_;
+    const MaterialMapToken materialMapToken_;
+    const BFieldMapToken bFieldMapToken_;
     const device::EDPutToken<lst::TrackCandidatesBaseDeviceCollection> lstOutputToken_;
     const device::EDPutToken<lst::TCSeedStatesDeviceCollection> tcSeedStatesToken_;
   };

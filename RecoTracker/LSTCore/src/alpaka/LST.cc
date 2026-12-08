@@ -18,7 +18,11 @@ void LST::run(Queue& queue,
               LSTInputDeviceCollection const* lstInputDC,
               bool no_pls_dupclean,
               bool tc_pls_triplets,
-              ::lst::OTHitCovarianceInputs const* tcSeedStateOTHits) {
+              ::lst::OTHitCovarianceInputs const* tcSeedStateOTHits,
+              ::lst::FitCorrectionMaps const* fitCorrectionMaps,
+              bool tcSeedStateFitBothHitsOfOTModules,
+              bool tcSeedStateMoveOTHitsAlongStrips,
+              bool tcSeedStateCombineOTModuleSensors) {
   auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData);
 
   event.addInputToEvent(lstInputDC);
@@ -139,7 +143,11 @@ void LST::run(Queue& queue,
 #ifndef LST_STANDALONE
   // only when asked for: otherwise nothing is allocated or launched
   if (tcSeedStateOTHits != nullptr)
-    event.fitTCSeedStates(*tcSeedStateOTHits);
+    event.fitTCSeedStates(*tcSeedStateOTHits,
+                          fitCorrectionMaps,
+                          tcSeedStateFitBothHitsOfOTModules,
+                          tcSeedStateMoveOTHitsAlongStrips,
+                          tcSeedStateCombineOTModuleSensors);
 #endif
 
   // after the last allocation of the event, so that the summary includes the seed-state fit
