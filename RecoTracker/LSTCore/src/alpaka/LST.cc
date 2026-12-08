@@ -22,7 +22,8 @@ void LST::run(Queue& queue,
               ::lst::FitCorrectionMaps const* fitCorrectionMaps,
               bool tcSeedStateFitBothHitsOfOTModules,
               bool tcSeedStateMoveOTHitsAlongStrips,
-              bool tcSeedStateCombineOTModuleSensors) {
+              bool tcSeedStateCombineOTModuleSensors,
+              bool tcSeedStateFitAllSizesInOneLaunch) {
   auto event = LSTEvent(verbose, ptCut, clustSizeCut, queue, deviceESData);
 
   event.addInputToEvent(lstInputDC);
@@ -147,7 +148,8 @@ void LST::run(Queue& queue,
                           fitCorrectionMaps,
                           tcSeedStateFitBothHitsOfOTModules,
                           tcSeedStateMoveOTHitsAlongStrips,
-                          tcSeedStateCombineOTModuleSensors);
+                          tcSeedStateCombineOTModuleSensors,
+                          tcSeedStateFitAllSizesInOneLaunch);
 #endif
 
   // after the last allocation of the event, so that the summary includes the seed-state fit

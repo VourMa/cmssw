@@ -103,6 +103,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // double-sided OT module of a candidate, or only the inner one except in the outermost OT module (collectHits).
   // stripRules: the strip rules (StripRuleOptions), only with fitCorrections and, for partners, with
   // fitBothHitsOfOTModules; scratch.stripRules must then hold nTCs records.
+  // fitAllSizesInOneLaunch: the fits of all sizes in one kernel launch (fitCandidatesOfAllSizes) instead of one launch
+  // per size (fitCandidates), with the same states and counters.
   void fitSeedStates(Queue& queue,
                      ::lst::LSTInputConstView input,
                      ::lst::OTHitCovarianceInputs const& otHits,
@@ -113,7 +115,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      bool fitCorrections = false,
                      ::lst::FitCorrectionMaps const& maps = {},
                      bool fitBothHitsOfOTModules = true,
-                     StripRuleOptions const& stripRules = {});
+                     StripRuleOptions const& stripRules = {},
+                     bool fitAllSizesInOneLaunch = false);
 
   // The steps of fitSeedStates.
   // Per track candidate: the hit selection, the hits of its fit and its entry in the list of its fit size, or for a
@@ -145,6 +148,21 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      ::lst::FitCorrectionMaps const& maps,
                      double const* gapMoments,
                      StripRuleOptions const& stripRules);
+
+  // The fits of every list, all sizes in one kernel launch: each block of the kernel does the work of one block of the
+  // launch of fitCandidates<N> of its size, so that the states and counters are those of the per-size launches, while
+  // the fits of the different sizes run at the same time instead of one launch after the other (each per-size launch
+  // fills a small part of a GPU, and their latencies add). kCorrections: with the fit corrections and the maps of
+  // `maps`, and gapMoments as fitCandidates; kStripRules (only with kCorrections): with the strip rules, the records of
+  // scratch.stripRules and moveHits (StripRuleOptions::move). One instantiation per compilation unit.
+  template <bool kCorrections, bool kStripRules>
+  void fitCandidatesOfAllSizes(Queue& queue,
+                               ::lst::HitsBaseConst hits,
+                               uint32_t nTCs,
+                               Scratch const& scratch,
+                               ::lst::FitCorrectionMaps const& maps,
+                               double const* gapMoments,
+                               bool moveHits);
 
   // The rows and the per-event scalars of the product; the scalar fitCorrections is 1 when the fits ran with the fit
   // corrections.

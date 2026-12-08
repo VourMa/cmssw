@@ -174,10 +174,29 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                              ::lst::FitCorrectionMaps const& maps,
                              double const* gapMoments);
 
+  // The inner-tracker-only fits and the full fits of every size in one kernel launch: each block of the kernel does
+  // the work of one block of the per-size launch of its size (fitInnerTrackerTracks, fitTracks<N>), so that the states
+  // and counters are those of the per-size launches, while the fits of the different sizes run at the same time
+  // instead of one launch after the other (each per-size launch fills a small part of a GPU, and their latencies add).
+  // kCorrections: with the fit corrections, the maps of `maps` and gapMoments as fitTracks. One instantiation per
+  // compilation unit.
+  template <bool kCorrections>
+  void fitTracksOfAllSizes(Queue& queue,
+                           uint32_t nTracks,
+                           FitInput const* inputs,
+                           float bField,
+                           uint32_t const* lists,
+                           Counters* counters,
+                           FittedState* states,
+                           FittedState* itStates,
+                           ::lst::FitCorrectionMaps const& maps,
+                           double const* gapMoments);
+
   // Every fit of the producer: the inner-tracker-only fits, then the full fits of each fit size, the smallest first;
   // with the fit corrections and the maps of `maps` if fitCorrections. With the fit corrections and the precomputed
   // material walk (brokenline::kOuterPrecomputedWalk), a kernel walks the material between consecutive fit hits of
-  // every fit first, one thread per gap, into a buffer of the event that the fits read.
+  // every fit first, one thread per gap, into a buffer of the event that the fits read. fitAllSizesInOneLaunch: all
+  // of them in one kernel launch (fitTracksOfAllSizes) instead of one launch per size, with the same states.
   void fitAllTracks(Queue& queue,
                     uint32_t nTracks,
                     FitInput const* inputs,
@@ -187,7 +206,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     FittedState* states,
                     FittedState* itStates,
                     bool fitCorrections = false,
-                    ::lst::FitCorrectionMaps const& maps = {});
+                    ::lst::FitCorrectionMaps const& maps = {},
+                    bool fitAllSizesInOneLaunch = false);
 
   // Per track with a full state of status kOk: the closest approach to the beam line and the pLS. tracks is the
   // pixel-track SoA of prepareTracks, whose state gives the closest approach.

@@ -37,6 +37,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // OT module, or only the inner one of each module except the outermost one.
     // tcSeedStateMoveOTHitsAlongStrips, tcSeedStateCombineOTModuleSensors: the outer-tracker strip rules of the
     // seed-state fit with the fit corrections (tcSeedState::StripRuleOptions move and partners); off by default.
+    // tcSeedStateFitAllSizesInOneLaunch: the seed-state fits of all sizes in one kernel launch instead of one launch
+    // per size, with the same states; off by default.
     void run(Queue& queue,
              bool verbose,
              const float ptCut,
@@ -49,7 +51,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              ::lst::FitCorrectionMaps const* fitCorrectionMaps = nullptr,
              bool tcSeedStateFitBothHitsOfOTModules = true,
              bool tcSeedStateMoveOTHitsAlongStrips = false,
-             bool tcSeedStateCombineOTModuleSensors = false);
+             bool tcSeedStateCombineOTModuleSensors = false,
+             bool tcSeedStateFitAllSizesInOneLaunch = false);
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> getTrackCandidates() {
       return std::move(trackCandidatesBaseDC_);
     }

@@ -228,7 +228,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      bool fitCorrections,
                      ::lst::FitCorrectionMaps const& maps,
                      bool fitBothHitsOfOTModules,
-                     StripRuleOptions const& stripRules) {
+                     StripRuleOptions const& stripRules,
+                     bool fitAllSizesInOneLaunch) {
     auto counters = cms::alpakatools::make_device_view(queue, *scratch.counters);
     alpaka::memset(queue, counters, 0);
     prepareFits(queue, input, otHits, candidates, nTCs, scratch, fitBothHitsOfOTModules, stripRules);
@@ -252,12 +253,21 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
           gapMoments->data());
     }
     double const* gaps = gapMoments ? gapMoments->data() : nullptr;
-    fitCandidates<14>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-    fitCandidates<12>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-    fitCandidates<10>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-    fitCandidates<8>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-    fitCandidates<6>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
-    fitCandidates<5>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+    if (fitAllSizesInOneLaunch) {
+      if (fitCorrections && stripRules.any())
+        fitCandidatesOfAllSizes<true, true>(queue, input.hits(), nTCs, scratch, maps, gaps, stripRules.move);
+      else if (fitCorrections)
+        fitCandidatesOfAllSizes<true, false>(queue, input.hits(), nTCs, scratch, maps, gaps, false);
+      else
+        fitCandidatesOfAllSizes<false, false>(queue, input.hits(), nTCs, scratch, maps, gaps, false);
+    } else {
+      fitCandidates<14>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      fitCandidates<12>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      fitCandidates<10>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      fitCandidates<8>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      fitCandidates<6>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+      fitCandidates<5>(queue, input.hits(), nTCs, scratch, fitCorrections, maps, gaps, stripRules);
+    }
     static_assert(kNumFitSizes == 6 && kMaxFitHits == 14 && kMinFitHits == 5,
                   "one fitCandidates call and one compilation unit per fit size");
     fillSeedStates(queue, input.hits(), candidates, nTCs, seedStates, scratch, fitCorrections);

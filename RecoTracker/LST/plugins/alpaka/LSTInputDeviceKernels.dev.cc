@@ -479,7 +479,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     FittedState* states,
                     FittedState* itStates,
                     bool fitCorrections,
-                    ::lst::FitCorrectionMaps const& maps) {
+                    ::lst::FitCorrectionMaps const& maps,
+                    bool fitAllSizesInOneLaunch) {
     // The precomputed material walk: the moments of every gap of every fit, in a buffer of the event that is freed in
     // queue order after the fits that read it. One thread per gap. The gap kernel is compiled with either setting of
     // brokenline::kOuterPrecomputedWalk and launched only with true.
@@ -499,6 +500,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                           gapMoments->data());
     }
     double const* gaps = gapMoments ? gapMoments->data() : nullptr;
+    if (fitAllSizesInOneLaunch) {
+      if (fitCorrections)
+        fitTracksOfAllSizes<true>(queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gaps);
+      else
+        fitTracksOfAllSizes<false>(queue, nTracks, inputs, bField, lists, counters, states, itStates, maps, gaps);
+      return;
+    }
     fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates, fitCorrections, maps, gaps);
     fitTracks<4>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);
     fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps, gaps);

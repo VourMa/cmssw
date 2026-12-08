@@ -66,6 +66,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           maxITHitsToDropOTHitsPurePLS_(iConfig.getParameter<int>("maxITHitsToDropOTHitsPurePLS")),
           produceSeeds_(iConfig.getParameter<bool>("produceSeeds")),
           useFitCorrections_(iConfig.getParameter<bool>("useFitCorrections")),
+          fitAllSizesInOneLaunch_(iConfig.getParameter<bool>("fitAllSizesInOneLaunch")),
           pixelTracksSoAToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracksSoA"))),
           pixelTracksToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
           pixelTrackIndexToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
@@ -135,6 +136,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "fit the pixel tracks with the corrections of the BrokenLine fit of the pixel-track CA (material map, "
               "(Bz, Br) field map, energy loss), which needs the two map ES products; the state at the last hit is "
               "then the one after the energy loss, in the local field, and carries the circle-line covariance");
+      desc.add<bool>("fitAllSizesInOneLaunch", false)
+          ->setComment(
+              "fit the pixel tracks of all fit sizes, and the inner-tracker-only fits, in one kernel launch instead of "
+              "one launch per size: each per-size launch fills only a small part of a GPU and the launches run one "
+              "after the other, so their latencies add; the states are the same");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -221,7 +227,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                    states_->data(),
                                    itStates_->data(),
                                    useFitCorrections_,
-                                   maps);
+                                   maps,
+                                   fitAllSizesInOneLaunch_);
       lstInputDevice::makePixelSegments(
           queue, pixelTracksSoA, nTracks_, settings, states_->data(), candidates_->data(), counters_->data());
 
@@ -378,6 +385,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const int maxITHitsToDropOTHitsPurePLS_;
     const bool produceSeeds_;
     const bool useFitCorrections_;
+    const bool fitAllSizesInOneLaunch_;
     const device::EDGetToken<reco::TracksSoACollection> pixelTracksSoAToken_;
     const edm::EDGetTokenT<::reco::TrackCollection> pixelTracksToken_;
     const edm::EDGetTokenT<std::vector<uint32_t>> pixelTrackIndexToken_;

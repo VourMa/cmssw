@@ -54,6 +54,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           fitBothHitsOfOTModules_(!produceTCSeedStates_ || config.getParameter<bool>("fitBothHitsOfOTModules")),
           moveOTHitsAlongStrips_(produceTCSeedStates_ && config.getParameter<bool>("moveOTHitsAlongStrips")),
           combineOTModuleSensors_(produceTCSeedStates_ && config.getParameter<bool>("combineOTModuleSensors")),
+          fitAllSizesInOneLaunch_(produceTCSeedStates_ && config.getParameter<bool>("fitAllSizesInOneLaunch")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           otRecHitsSoAToken_(produceTCSeedStates_ ? device::EDGetToken<reco::Phase2OTRecHitsSoACollection>{consumes(
                                                         config.getParameter<edm::InputTag>("otRecHitsSoA"))}
@@ -127,7 +128,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               fitCorrectionMaps ? &*fitCorrectionMaps : nullptr,
               fitBothHitsOfOTModules_,
               moveOTHitsAlongStrips_,
-              combineOTModuleSensors_);
+              combineOTModuleSensors_,
+              fitAllSizesInOneLaunch_);
 
       // Output
       auto lstTrackCandidates = lst.getTrackCandidates();
@@ -191,6 +193,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "counted once: the inner hit of every module but the outermost one is the node; in the outermost module "
               "the outer hit (the state's) when it is no coarser along its strip than the inner one, else both hits "
               "stay nodes; needs useFitCorrections and fitBothHitsOfOTModules; read only with produceTCSeedStates");
+      desc.add<bool>("fitAllSizesInOneLaunch", false)
+          ->setComment(
+              "fit the seed states of the track candidates of all fit sizes in one kernel launch instead of one launch "
+              "per size: each per-size launch fills only a small part of a GPU and the launches run one after the "
+              "other, so their latencies add; the states are the same; read only with produceTCSeedStates");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -210,6 +217,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool fitBothHitsOfOTModules_;
     const bool moveOTHitsAlongStrips_;
     const bool combineOTModuleSensors_;
+    const bool fitAllSizesInOneLaunch_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::EDGetToken<reco::Phase2OTRecHitsSoACollection> otRecHitsSoAToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;
