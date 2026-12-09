@@ -12,7 +12,11 @@
 // corrections and the strip rules. The cap of the fit size (maxFitHits), in both launch layouts, without and with the
 // corrections: with the largest fit size, the rows of the fit without the cap, bit for bit; with a lower cap, a
 // candidate fitted with at most the cap's hits as without it, bit for bit, and one with more fitted with the cap's
-// hits, those of a host reference of the rule above the largest size, with its state on the same hit.
+// hits, those of a host reference of the rule above the largest size, with its state on the same hit. The choice of
+// the hits above the fit size that keeps the macro-pixel hits of the PS modules (preferMacroPixelHits), on pT5 and T5
+// candidates of PS, 2S and one-hit modules under every cap: the hits of a host reference of the rule, itself checked on
+// worked examples, the state on the outermost hit, and the rows of the switch off where nothing is dropped; on the main
+// event, the rows of the switch off for the candidates fitted with all their hits.
 
 #include <Eigen/Core>  // before the SoA headers with Eigen columns
 
@@ -417,6 +421,45 @@ namespace {
     return builder;
   }
 
+  // pT3 candidates whose pixel track's OT hit and the inner hit of their first OT slot, two different OT rows, have the
+  // same transverse position and are 0.147 cm apart in z (two rechits in one macro-pixel column of a PS module): the
+  // one on the helix is the one closer to the origin, in the pixel track or in the OT slot. Only that one is fitted;
+  // two consecutive nodes of no transverse separation would make the circle fit non-finite. 9 hits, one dropped.
+  Builder buildCoincidentEvent(float bField) {
+    Builder builder{bField, {}, {}, {}, {}, {}};
+    Event& event = builder.event;
+    for (bool inPixelTrack : {true, false}) {
+      const std::string label = std::string("pT3, an OT hit of the pixel track at the transverse position of an OT ") +
+                                "slot hit, the one on the helix in the " + (inPixelTrack ? "pixel track" : "OT slot");
+      std::vector<Surface> pixel3 = pixelBarrel4();
+      pixel3.resize(3);
+      const int track = builder.generateTrack(label,
+                                              inPixelTrack ? helix(6., 1, 0.1, -0.3) : helix(9., -1, 2.4, 0.5),
+                                              join(pixel3, barrelModules(radii(3))));
+      auto const& hits = builder.tracks[track].hits;
+      std::vector<Ref> ot;
+      for (std::size_t i = 3; i < hits.size(); ++i)
+        ot.push_back(builder.addOT(hits[i]));
+      // the other rechit: the first OT hit moved away from the origin along z, on the same module
+      TestHit moved = hits[3];
+      moved.z += moved.z < 0.f ? -0.147f : 0.147f;
+      const Ref other = builder.addOT(moved);
+      const uint32_t pixel = builder.addPixelTrack(
+          std::vector<TestHit>(hits.begin(), hits.begin() + 3), {inPixelTrack ? ot.front() : other}, 5);
+      Candidate& candidate = event.addCandidate(label, LSTObjType::pT3, 0);
+      event.setPixelSlots(candidate, pixel);
+      candidate.slots[2][0] = inPixelTrack ? other : ot[0];
+      candidate.slots[2][1] = ot[1];
+      for (int m = 1; m < 3; ++m) {
+        candidate.slots[2 + m][0] = ot[2 * m];
+        candidate.slots[2 + m][1] = ot[2 * m + 1];
+      }
+      builder.expected.push_back(
+          {SeedStateStatus::kOk, 8, ::lst::encodeStateHitOT(ot.back().row), track, int(hits.size()) - 1});
+    }
+    return builder;
+  }
+
   // ---------------------------------------------------------------------------------------------------------------
   // The launcher on an event whose candidate i is candidate order[i]
 
@@ -452,7 +495,8 @@ namespace {
   }
 
   // with fitInputs, also the hits of each candidate's fit as the fit read them, in candidate order; with
-  // fitAllSizesInOneLaunch, the fits of all sizes in one kernel launch; maxFitHits, the cap of the fit size
+  // fitAllSizesInOneLaunch, the fits of all sizes in one kernel launch; maxFitHits, the cap of the fit size;
+  // preferMacroPixelHits, the choice of the hits above the fit size that keeps the macro-pixel hits of PS modules
   ::lst::TCSeedStatesHostCollection runFit(Queue& queue,
                                            Event const& event,
                                            std::vector<uint32_t> const& order,
@@ -463,7 +507,8 @@ namespace {
                                            ::lst::FitCorrectionMaps const* maps = nullptr,
                                            tc::StripRuleOptions stripRules = {},
                                            bool fitAllSizesInOneLaunch = false,
-                                           uint32_t maxFitHits = tc::kMaxFitHits) {
+                                           uint32_t maxFitHits = tc::kMaxFitHits,
+                                           bool preferMacroPixelHits = false) {
     const auto inputHost = tcSeedStateTest::makeInput(event, bField);
     const auto otRecHitsHost = tcSeedStateTest::makeOTRecHits(event);
     const uint32_t nOT = event.nOT(), nIT = event.it.size(), nPLS = event.pixelTracks.size();
@@ -503,7 +548,8 @@ namespace {
         true,
         stripRules,
         fitAllSizesInOneLaunch,
-        maxFitHits);
+        maxFitHits,
+        preferMacroPixelHits);
     ::lst::TCSeedStatesHostCollection host(cms::alpakatools::host(), nTCs, nTCs);
     alpaka::memcpy(queue, host.buffer(), seedStates.buffer());
     if (fitInputs != nullptr) {
@@ -892,6 +938,151 @@ namespace {
     return nByHits;
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // The choice of the hits above the fit size that keeps the macro-pixel hits of the PS modules (preferMacroPixelHits)
+
+  // the local y error of the strip sensor of a PS module (2.5 cm strips); its macro-pixel sensor's is kPSSigmaY
+  constexpr double kPSStripSigmaY = 2.5 / std::numbers::sqrt3 / 2.;
+
+  // A candidate of the rule: its hits inside out, with the OT layer slot of each (-1 for a pixel hit), its coarse
+  // variance and, for an OT hit, its row.
+  struct MacroPixelCase {
+    std::string label;
+    std::vector<TestHit> hits;
+    std::vector<int> slot;
+    std::vector<float> varY;
+    std::vector<uint32_t> row;
+  };
+
+  // A candidate of nPixel pixel hits (the first pixel-barrel surfaces, a pixel track of as many hits) and of one OT
+  // barrel module of two sensors 0.4 cm apart per entry of `modules`, at the radii of kRadii7, in the OT layer slots
+  // from 2 up. Each entry gives the kind of the inner and the outer sensor: 'P' the macro-pixel sensor of a PS module,
+  // 'S' its strip sensor, '2' a strip sensor of a 2S module, '-' no hit (the slot then holds one hit).
+  MacroPixelCase addMacroPixelCase(Builder& builder,
+                                   std::string const& label,
+                                   LSTObjType type,
+                                   Helix const& helix,
+                                   int nPixel,
+                                   std::vector<std::string> const& modules) {
+    std::vector<Surface> surfaces = pixelBarrel4();
+    surfaces.resize(nPixel);
+    for (std::size_t m = 0; m < modules.size(); ++m) {
+      surfaces.push_back(otBarrel(kRadii7[m]));
+      surfaces.push_back(otBarrel(kRadii7[m] + 0.4));
+    }
+    const int track = builder.generateTrack(label, helix, surfaces);
+    std::vector<TestHit>& hits = builder.tracks[track].hits;
+    MacroPixelCase out{label, {}, {}, {}, {}};
+    for (int i = 0; i < nPixel; ++i) {
+      out.hits.push_back(hits[i]);
+      out.slot.push_back(-1);
+      out.varY.push_back(hits[i].varY);
+      out.row.push_back(::lst::kInvalidU32Idx);
+    }
+    std::vector<Ref> ot;
+    std::vector<int> otSlot;
+    for (std::size_t m = 0; m < modules.size(); ++m)
+      for (int k = 0; k < 2; ++k) {
+        const char kind = modules[m][k];
+        if (kind == '-')
+          continue;
+        TestHit& hit = hits[nPixel + 2 * m + k];
+        const double sigmaX = kind == '2' ? k2SSigmaX : kPSSigmaX;
+        const double sigmaY = kind == '2' ? k2SSigmaY : (kind == 'S' ? kPSStripSigmaY : kPSSigmaY);
+        hit.varX = sigmaX * sigmaX;
+        hit.varY = sigmaY * sigmaY;
+        ot.push_back(builder.addOT(hit));
+        otSlot.push_back(2 + static_cast<int>(m));
+        out.hits.push_back(hit);
+        out.slot.push_back(2 + static_cast<int>(m));
+        out.varY.push_back(hit.varY);
+        out.row.push_back(ot.back().row);
+      }
+    const uint32_t pixel =
+        nPixel > 0 ? builder.addPixelTrack(std::vector<TestHit>(hits.begin(), hits.begin() + nPixel), {}, nPixel) : 0;
+    Candidate& candidate = builder.event.addCandidate(label, type, ::lst::kInvalidU32Idx);
+    if (nPixel > 0)
+      builder.event.setPixelSlots(candidate, pixel);
+    for (std::size_t k = 0; k < ot.size(); ++k)
+      candidate.slots[otSlot[k]][tcSeedStateTest::isEmpty(candidate.slots[otSlot[k]][0]) ? 0 : 1] = ot[k];
+    // inside out, as the fit sorts its hits
+    std::vector<uint32_t> order(out.hits.size());
+    std::iota(order.begin(), order.end(), 0u);
+    auto d2 = [&out](uint32_t i) {
+      TestHit const& hit = out.hits[i];
+      return hit.x * hit.x + hit.y * hit.y + hit.z * hit.z;
+    };
+    std::stable_sort(order.begin(), order.end(), [&d2](uint32_t a, uint32_t b) { return d2(a) < d2(b); });
+    MacroPixelCase sorted{label, {}, {}, {}, {}};
+    for (uint32_t i : order) {
+      sorted.hits.push_back(out.hits[i]);
+      sorted.slot.push_back(out.slot[i]);
+      sorted.varY.push_back(out.varY[i]);
+      sorted.row.push_back(out.row[i]);
+    }
+    return sorted;
+  }
+
+  // The host reference of the rule: the positions among the hits of a case (inside out) of the nFit hits of its fit.
+  // The two hits of an OT layer slot are a pair, taken inside out by its inner hit. Dropped until nFit hits are left:
+  // first the inner hit of the outermost slot if it is a 2S pair (coarse variances within a factor 4 of each other);
+  // then, of each pair of the other slots whose coarse variances differ by more than a factor 4, the hit of the larger
+  // one; then the outer hit of each of those pairs still whole; never the outermost hit. Then the stride of the rule
+  // above the largest fit size (strideReference) on the hits left.
+  std::vector<uint32_t> macroPixelReference(MacroPixelCase const& c, uint32_t nFit) {
+    const uint32_t n = c.hits.size();
+    const int outermost = *std::max_element(c.slot.begin(), c.slot.end());
+    std::vector<std::pair<uint32_t, uint32_t>> pairs;
+    for (uint32_t i = 0; i < n; ++i)
+      for (uint32_t j = i + 1; j < n; ++j)
+        if (c.slot[i] >= 0 && c.slot[i] != outermost && c.slot[j] == c.slot[i])
+          pairs.emplace_back(i, j);
+    std::vector<bool> kept(n, true);
+    uint32_t nKept = n;
+    if (n > nFit && n >= 2 && c.slot[n - 1] == outermost && c.slot[n - 2] == outermost) {
+      const float larger = std::max(c.varY[n - 2], c.varY[n - 1]), smaller = std::min(c.varY[n - 2], c.varY[n - 1]);
+      if (!(larger > 4.f * smaller)) {
+        kept[n - 2] = false;
+        --nKept;
+      }
+    }
+    for (auto const& [i, j] : pairs) {
+      const float larger = std::max(c.varY[i], c.varY[j]), smaller = std::min(c.varY[i], c.varY[j]);
+      const uint32_t drop = c.varY[j] > c.varY[i] ? j : i;
+      if (nKept > nFit && larger > 4.f * smaller && drop != n - 1) {
+        kept[drop] = false;
+        --nKept;
+      }
+    }
+    for (auto const& [i, j] : pairs) {
+      if (nKept > nFit && kept[i] && kept[j] && j != n - 1) {
+        kept[j] = false;
+        --nKept;
+      }
+    }
+    std::vector<uint32_t> left;
+    std::vector<bool> isPixel;
+    for (uint32_t i = 0; i < n; ++i)
+      if (kept[i]) {
+        left.push_back(i);
+        isPixel.push_back(c.slot[i] < 0);
+      }
+    std::vector<uint32_t> positions;
+    for (uint32_t k : strideReference(isPixel, nFit))
+      positions.push_back(left[k]);
+    return positions;
+  }
+
+  // the hits of fit input `input`, its first positions.size() ones, are the hits of the case at those positions
+  bool sameFitHits(tc::FitInput const& input, MacroPixelCase const& c, std::vector<uint32_t> const& positions) {
+    bool same = positions.size() <= tc::kMaxFitHits;
+    for (uint32_t k = 0; same && k < positions.size(); ++k) {
+      TestHit const& hit = c.hits[positions[k]];
+      same = sameBits(input.hits[k].x, hit.x) && sameBits(input.hits[k].y, hit.y) && sameBits(input.hits[k].z, hit.z);
+    }
+    return same;
+  }
+
 }  // namespace
 
 int main() {
@@ -904,6 +1095,7 @@ int main() {
 
   const float bField = blfTestStates::bField();
   const Builder builder = buildEvent(bField);
+  const Builder coincident = buildCoincidentEvent(bField);
   const uint32_t nCandidates = builder.event.candidates.size();
   std::vector<uint32_t> order(nCandidates), permuted(nCandidates);
   std::iota(order.begin(), order.end(), 0u);
@@ -911,9 +1103,103 @@ int main() {
   std::mt19937 rng(7);
   std::shuffle(permuted.begin(), permuted.end(), rng);
 
+  // The candidates of the choice of the hits that keeps the macro-pixel hits of the PS modules, in an event of their
+  // own: PS modules with the macro-pixel sensor inner or outer, 2S modules, a module of one hit.
+  Builder macroPixelBuilder{bField, {}, {}, {}, {}, {}};
+  std::vector<MacroPixelCase> macroPixelCases;
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT5, 14 hits, 5 PS modules",
+                                              LSTObjType::pT5,
+                                              helix(20., 1, 2.6, -0.5),
+                                              4,
+                                              {"PS", "PS", "PS", "PS", "PS"}));
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT5, 14 hits, 5 PS modules, the macro-pixel sensor outer in two",
+                                              LSTObjType::pT5,
+                                              helix(12., -1, 0.8, 0.3),
+                                              4,
+                                              {"PS", "SP", "PS", "SP", "PS"}));
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT5, 14 hits, 3 PS and 2 2S modules",
+                                              LSTObjType::pT5,
+                                              helix(8., 1, -1.2, 0.1),
+                                              4,
+                                              {"PS", "PS", "PS", "22", "22"}));
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT5, 13 hits, a PS module of one hit",
+                                              LSTObjType::pT5,
+                                              helix(15., -1, 2.0, -0.2),
+                                              4,
+                                              {"PS", "PS", "P-", "PS", "PS"}));
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "T5, 14 hits, 7 2S modules",
+                                              LSTObjType::T5,
+                                              helix(30., 1, -2.4, 0.4),
+                                              0,
+                                              {"22", "22", "22", "22", "22", "22", "22"}));
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT3, 10 hits, 3 PS modules",
+                                              LSTObjType::pT3,
+                                              helix(5., -1, -0.3, -0.6),
+                                              4,
+                                              {"PS", "PS", "PS"}));
+
+  // a 14-hit pT5 ending on a 2S module, and a 13-hit one whose fit is of 12 hits (a module of one hit)
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT5, 14 hits, 4 PS modules and an outermost 2S module",
+                                              LSTObjType::pT5,
+                                              helix(18., 1, 1.4, -0.4),
+                                              4,
+                                              {"PS", "PS", "PS", "PS", "22"}));
+  macroPixelCases.push_back(addMacroPixelCase(macroPixelBuilder,
+                                              "pT5, 13 hits, a PS module of one hit and an outermost 2S module",
+                                              LSTObjType::pT5,
+                                              helix(10., -1, -1.6, 0.5),
+                                              4,
+                                              {"PS", "PS", "PS", "P-", "22"}));
+
   bool failed = false;
   {
     Checks checks;
+    // the host reference of the rule that keeps the macro-pixel hits on worked examples (positions inside out, the
+    // 4 pixel hits of a pT5 first): under a cap of 10, the 14-hit pT5 of 5 PS modules drops the strip hits of its
+    // modules 1 to 4 (where the stride drops the strip hit of module 1 and the macro-pixel hits of modules 3 to 5);
+    // with the macro-pixel sensor outer in modules 2 and 4, their inner strip hits; with 3 PS and 2 2S modules, the
+    // inner hit of the outermost 2S module, then the strip hits of the PS modules, then under a cap of 8 or 6 the
+    // outer hit of the inner 2S module and the stride on the hits left; the 13-hit pT5 (a fit of 12 without a cap)
+    // the strip hit of module 1, under a cap of 10 those of modules 1, 2 and 4; the 14-hit T5 of 2S modules the inner
+    // hit of its outermost module and the outer hits of its modules 1 to 3 under a cap of 10, and under a cap of 6 the
+    // outer hits of its modules 1 to 6 and then the stride; the pT5 ending on a 2S module the inner hit of that
+    // module, then the strip hits of its PS modules 1 to 3; the one with an outermost PS module (above) keeps both
+    // hits of it; the 13-hit pT5 ending on a 2S module needs only the inner hit of that module.
+    using Positions = std::vector<uint32_t>;
+    const std::pair<std::string, bool> examples[] = {
+        {"pT5 5 PS, cap 10", macroPixelReference(macroPixelCases[0], 10) == Positions{0, 1, 2, 3, 4, 6, 8, 10, 12, 13}},
+        {"pT5 5 PS, cap 10, the stride",
+         strideReference({true, true, true, true, false, false, false, false, false, false, false, false, false, false},
+                         10) == Positions{0, 1, 2, 3, 4, 6, 7, 9, 11, 13}},
+        {"pT5 5 PS, macro-pixel sensor outer in 2, cap 10",
+         macroPixelReference(macroPixelCases[1], 10) == Positions{0, 1, 2, 3, 4, 7, 8, 11, 12, 13}},
+        {"pT5 3 PS 2 2S, cap 10",
+         macroPixelReference(macroPixelCases[2], 10) == Positions{0, 1, 2, 3, 4, 6, 8, 10, 11, 13}},
+        {"pT5 3 PS 2 2S, cap 8", macroPixelReference(macroPixelCases[2], 8) == Positions{0, 1, 2, 3, 4, 6, 10, 13}},
+        {"pT5 3 PS 2 2S, cap 6", macroPixelReference(macroPixelCases[2], 6) == Positions{0, 1, 2, 3, 4, 13}},
+        {"pT5 13 hits, fit of 12",
+         macroPixelReference(macroPixelCases[3], 12) == Positions{0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12}},
+        {"pT5 13 hits, cap 10",
+         macroPixelReference(macroPixelCases[3], 10) == Positions{0, 1, 2, 3, 4, 6, 8, 9, 11, 12}},
+        {"T5 7 2S, cap 10", macroPixelReference(macroPixelCases[4], 10) == Positions{0, 2, 4, 6, 7, 8, 9, 10, 11, 13}},
+        {"T5 7 2S, cap 6", macroPixelReference(macroPixelCases[4], 6) == Positions{0, 2, 4, 8, 10, 13}},
+        {"pT5 4 PS, 2S outermost, cap 10",
+         macroPixelReference(macroPixelCases[6], 10) == Positions{0, 1, 2, 3, 4, 6, 8, 10, 11, 13}},
+        {"pT5 4 PS, 2S outermost, cap 12 (the inner hit of the outermost module alone and one strip hit)",
+         macroPixelReference(macroPixelCases[6], 12) == Positions{0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 13}},
+        {"pT5 13 hits, 2S outermost, fit of 12 (the inner hit of the outermost module alone)",
+         macroPixelReference(macroPixelCases[7], 12) == Positions{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}}};
+    for (auto const& [label, passed] : examples)
+      checks("macro-pixel hits: the reference of the rule on worked examples", 0., "").require(passed, label);
+    for (auto const& label : macroPixelBuilder.incomplete)
+      checks("tracks: every helix crosses every surface of its layout", 0., "").require(false, label);
     // the host reference of the rule above the largest fit size, on two candidates under a cap of 8: a T5 of 10 OT
     // hits keeps its OT hits 0, 1, 3, 4, 5, 6, 8 and 9; a pT5 of 4 pixel and 10 OT hits its pixel hits and its OT hits
     // 0, 3, 5 and 9 (positions 4, 7, 9 and 13)
@@ -925,6 +1211,8 @@ int main() {
     checks("cap: the reference of the rule on two worked examples", 0., "")
         .require(strideReference(pT5, 8) == std::vector<uint32_t>{0, 1, 2, 3, 4, 7, 9, 13}, "pT5, 14 hits");
     for (auto const& label : builder.incomplete)
+      checks("tracks: every helix crosses every surface of its layout", 0., "").require(false, label);
+    for (auto const& label : coincident.incomplete)
       checks("tracks: every helix crosses every surface of its layout", 0., "").require(false, label);
     checks("tracks: every helix crosses every surface of its layout", 0., "").require(true, "all");
     // an LST that has not computed the seed states (here one that has not run) hands out none
@@ -978,6 +1266,17 @@ int main() {
           .require(extra.nTCs() == 0 && extra.nNotFittedPLS() == 0 && extra.nTooFewHits() == 0 &&
                        extra.nNonFinite() == 0 && extra.nChargeMismatch() == 0 && extra.nNonPositiveVariance() == 0,
                    "");
+    }
+    {
+      // an OT hit of the pixel track and an OT slot hit at the same transverse position: one of them fitted, a kOk
+      // state against the truth
+      std::vector<uint32_t> coincidentOrder(coincident.event.candidates.size());
+      std::iota(coincidentOrder.begin(), coincidentOrder.end(), 0u);
+      const auto rows = runFit(queue, coincident.event, coincidentOrder, bField);
+      const Counts coincidentCounts =
+          evaluate(checks, "coincident transverse positions: ", coincident, coincidentOrder, rows);
+      checks("coincident transverse positions: every state kOk", 0., "")
+          .require(coincidentCounts.nOk == coincidentOrder.size(), "");
     }
     std::cout << "  rows: " << counts.nOk << " kOk, " << counts.nNotFittedPLS << " pLS, " << counts.nTooFewHits
               << " too few hits, " << counts.nNonFinite << " kNonFinite, " << counts.nChargeMismatch
@@ -1103,6 +1402,145 @@ int main() {
                 .require(sameCounters(capped, perSize), name);
             std::cout << "  " << name << ": largest float difference from the per-size launches " << worstUlp
                       << " ulp (" << worstLabel << ")\n";
+          }
+        }
+      }
+    }
+    {
+      // The choice of the hits above the fit size that keeps the macro-pixel hits (preferMacroPixelHits), under every
+      // cap: with the switch, the hits of the reference of the rule and a kOk state of the fit size on the outermost
+      // hit; nothing dropped, the row of the switch off, bit for bit; the switch off, from two hits above the fit size,
+      // the hits of the stride of the rule above the largest fit size.
+      std::vector<uint32_t> caseOrder(macroPixelCases.size());
+      std::iota(caseOrder.begin(), caseOrder.end(), 0u);
+      uint32_t nDropped = 0;
+      for (const uint32_t cap : {14u, 12u, 10u, 8u, 6u}) {
+        std::vector<tc::FitInput> onInputs, offInputs;
+        const auto on = runFit(queue,
+                               macroPixelBuilder.event,
+                               caseOrder,
+                               bField,
+                               0,
+                               ::lst::kTCEmptyHitIdx,
+                               &onInputs,
+                               nullptr,
+                               {},
+                               false,
+                               cap,
+                               true);
+        const auto off = runFit(queue,
+                                macroPixelBuilder.event,
+                                caseOrder,
+                                bField,
+                                0,
+                                ::lst::kTCEmptyHitIdx,
+                                &offInputs,
+                                nullptr,
+                                {},
+                                false,
+                                cap,
+                                false);
+        for (uint32_t i = 0; i < macroPixelCases.size(); ++i) {
+          MacroPixelCase const& c = macroPixelCases[i];
+          const uint32_t n = c.hits.size(), nFit = tc::fitSize(n, cap);
+          const std::string label = "cap " + std::to_string(cap) + ": " + c.label;
+          const FittedState a = fittedState(on.const_view(), i), b = fittedState(off.const_view(), i);
+          checks("macro-pixel hits: a kOk state of the fit size on the outermost hit", 0., "")
+              .require(a.status == static_cast<uint8_t>(SeedStateStatus::kOk) && a.nFit == nFit &&
+                           a.stateHit == ::lst::encodeStateHitOT(c.row.back()) && b.stateHit == a.stateHit &&
+                           ::lst::checkState(a.row) == SeedStateStatus::kOk,
+                       label);
+          checks("macro-pixel hits: the hits of the reference of the rule", 0., "")
+              .require(sameFitHits(onInputs[i], c, macroPixelReference(c, nFit)), label);
+          if (n <= nFit) {
+            checks("macro-pixel hits: nothing dropped, the row of the switch off, bit for bit", 0., "")
+                .require(sameRow(on.const_view(), i, off.const_view(), i), label);
+            continue;
+          }
+          ++nDropped;
+          // the outermost OT module: a 2S module keeps its outer hit only, so that the last two nodes are the outermost
+          // hit and a hit of an earlier module; a PS module keeps both its hits
+          auto fitted = [&](std::size_t h) {
+            for (uint32_t k = 0; k < nFit; ++k)
+              if (sameBits(onInputs[i].hits[k].x, c.hits[h].x) && sameBits(onInputs[i].hits[k].y, c.hits[h].y) &&
+                  sameBits(onInputs[i].hits[k].z, c.hits[h].z))
+                return true;
+            return false;
+          };
+          // the node is the x of a hit of a module inside the outermost one
+          auto earlierModule = [&](float x) {
+            for (std::size_t h = 0; h + 2 < n; ++h)
+              if (sameBits(x, c.hits[h].x) && c.slot[h] != c.slot[n - 1])
+                return true;
+            return false;
+          };
+          if (c.slot[n - 2] == c.slot[n - 1]) {
+            const float larger = std::max(c.varY[n - 2], c.varY[n - 1]);
+            const float smaller = std::min(c.varY[n - 2], c.varY[n - 1]);
+            const bool outermostPS = larger > 4.f * smaller;
+            // under a cap of 8 or less, the stride on the hits left may also take the inner hit of a PS module
+            if (outermostPS && cap >= 10)
+              checks("macro-pixel hits: an outermost PS module keeps both its hits", 0., "")
+                  .require(fitted(n - 2) && fitted(n - 1), label);
+            else if (!outermostPS)
+              checks("macro-pixel hits: an outermost 2S module keeps its outer hit only", 0., "")
+                  .require(!fitted(n - 2) && sameBits(onInputs[i].hits[nFit - 1].x, c.hits[n - 1].x) &&
+                               earlierModule(onInputs[i].hits[nFit - 2].x),
+                           label);
+          }
+          if (n == nFit + 1) {
+            // the switch off: the hit at the smallest transverse separation from the previous hit is dropped, never a
+            // pixel hit or the outermost one
+            int drop = -1;
+            float smallest = std::numeric_limits<float>::max();
+            for (uint32_t k = 1; k + 1 < n; ++k) {
+              if (c.slot[k] < 0)
+                continue;
+              const float dx = c.hits[k].x - c.hits[k - 1].x;
+              const float dy = c.hits[k].y - c.hits[k - 1].y;
+              if (dx * dx + dy * dy < smallest) {
+                smallest = dx * dx + dy * dy;
+                drop = static_cast<int>(k);
+              }
+            }
+            std::vector<uint32_t> positions;
+            for (uint32_t k = 0; k < n; ++k)
+              if (static_cast<int>(k) != drop)
+                positions.push_back(k);
+            checks("macro-pixel hits: the switch off, the hit closest to its inner neighbour dropped", 0., "")
+                .require(drop >= 0 && sameFitHits(offInputs[i], c, positions), label);
+            continue;
+          }
+          std::vector<bool> isPixel;
+          for (int slot : c.slot)
+            isPixel.push_back(slot < 0);
+          checks("macro-pixel hits: the switch off, the stride above the largest fit size", 0., "")
+              .require(sameFitHits(offInputs[i], c, strideReference(isPixel, nFit)), label);
+        }
+      }
+      checks("macro-pixel hits: candidates with hits dropped", 0., "").require(nDropped > 0, "");
+      // the main event with the switch: a candidate fitted with all its hits, the row of the switch off, bit for bit;
+      // one with more hits than the cap, a kOk state of the cap's hits on the same hit
+      for (const uint32_t cap : {14u, 10u}) {
+        const auto on = runFit(
+            queue, builder.event, order, bField, 0, ::lst::kTCEmptyHitIdx, nullptr, nullptr, {}, false, cap, true);
+        const auto off = runFit(
+            queue, builder.event, order, bField, 0, ::lst::kTCEmptyHitIdx, nullptr, nullptr, {}, false, cap, false);
+        for (uint32_t i = 0; i < nCandidates; ++i) {
+          Expected const& expected = builder.expected[i];
+          if (expected.track < 0)
+            continue;
+          const uint32_t nHits = builder.tracks[expected.track].hits.size();
+          const std::string label = "cap " + std::to_string(cap) + ": " + builder.event.candidates[i].label;
+          if (nHits == expected.nFit && nHits <= cap) {
+            checks("macro-pixel hits: main event, all hits fitted, the row of the switch off, bit for bit", 0., "")
+                .require(sameRow(on.const_view(), i, off.const_view(), i), label);
+          } else if (expected.status == SeedStateStatus::kOk && nHits > cap) {
+            const FittedState a = fittedState(on.const_view(), i), b = fittedState(off.const_view(), i);
+            checks("macro-pixel hits: main event, above the cap, a kOk state of the cap's hits on the same hit", 0., "")
+                .require(a.status == static_cast<uint8_t>(SeedStateStatus::kOk) &&
+                             a.nFit == std::min(expected.nFit, cap) && a.stateHit == b.stateHit,
+                         label);
           }
         }
       }

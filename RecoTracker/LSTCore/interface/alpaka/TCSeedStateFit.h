@@ -127,6 +127,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   // fitAllSizesInOneLaunch: the fits of all sizes in one kernel launch (fitCandidatesOfAllSizes) instead of one launch
   // per size (fitCandidates), with the same states and counters. maxFitHits: the cap of the fit size (isFitHitsCap;
   // kMaxFitHits: none); the sizes above it are not launched, or get no blocks in the launch of all sizes.
+  // preferMacroPixelHits: a candidate with more selected hits than its fit size keeps the macro-pixel hits of its PS
+  // modules and drops their strip hits first, after the inner hit of an outermost 2S module (chooseFitHits); only
+  // with fitBothHitsOfOTModules and without stripRules.partners.
   void fitSeedStates(Queue& queue,
                      ::lst::LSTInputConstView input,
                      ::lst::OTHitCovarianceInputs const& otHits,
@@ -139,13 +142,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      bool fitBothHitsOfOTModules = true,
                      StripRuleOptions const& stripRules = {},
                      bool fitAllSizesInOneLaunch = false,
-                     uint32_t maxFitHits = kMaxFitHits);
+                     uint32_t maxFitHits = kMaxFitHits,
+                     bool preferMacroPixelHits = false);
 
   // The steps of fitSeedStates.
   // Per track candidate: the hit selection, the hits of its fit and its entry in the list of its fit size, or for a
   // candidate that is not fitted an unfit state and its counter. The counters must be zero. With a strip rule on, also
   // the strip-rule records of the fit hits into scratch.stripRules, and with stripRules.partners the selection with one
-  // node per double-sided OT module and its partner. The fit sizes capped at maxFitHits (isFitHitsCap).
+  // node per double-sided OT module and its partner. The fit sizes capped at maxFitHits (isFitHitsCap), the hits of a
+  // candidate above its fit size chosen with preferMacroPixelHits as in fitSeedStates.
   void prepareFits(Queue& queue,
                    ::lst::LSTInputConstView input,
                    ::lst::OTHitCovarianceInputs const& otHits,
@@ -154,7 +159,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                    Scratch const& scratch,
                    bool fitBothHitsOfOTModules,
                    StripRuleOptions const& stripRules = {},
-                   uint32_t maxFitHits = kMaxFitHits);
+                   uint32_t maxFitHits = kMaxFitHits,
+                   bool preferMacroPixelHits = false);
 
   // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections; with the
   // fit corrections and the maps of `maps` if fitCorrections (the fit kernel of each setting is chosen at run time).

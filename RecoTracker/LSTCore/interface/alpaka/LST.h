@@ -42,6 +42,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // tcSeedStateMaxFitHits: the largest number of hits of a seed-state fit, an even number from 6 to 14 (14, the
     // default, is the largest fit size, no cap): a track candidate with more selected hits is fitted with that many
     // (tcSeedState::isFitHitsCap).
+    // tcSeedStatePreferMacroPixelHits: a track candidate with more selected hits than its fit size keeps the
+    // macro-pixel hits of its PS modules and drops their strip hits first; needs tcSeedStateFitBothHitsOfOTModules
+    // and not tcSeedStateCombineOTModuleSensors; off by default.
     void run(Queue& queue,
              bool verbose,
              const float ptCut,
@@ -56,7 +59,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              bool tcSeedStateMoveOTHitsAlongStrips = false,
              bool tcSeedStateCombineOTModuleSensors = false,
              bool tcSeedStateFitAllSizesInOneLaunch = false,
-             uint32_t tcSeedStateMaxFitHits = 14);
+             uint32_t tcSeedStateMaxFitHits = 14,
+             bool tcSeedStatePreferMacroPixelHits = false);
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> getTrackCandidates() {
       return std::move(trackCandidatesBaseDC_);
     }

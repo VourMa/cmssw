@@ -174,15 +174,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // in the outermost OT module (fitBothHitsOfOTModules); with the fit corrections, the outer-tracker strip rules
     // moveOTHitsAlongStrips and combineOTModuleSensors (tcSeedState::StripRuleOptions move and partners), whose records
     // are allocated only when one is on; the fits of all sizes in one kernel launch if fitAllSizesInOneLaunch, with the
-    // same states; the fit size capped at maxFitHits (tcSeedState::isFitHitsCap). Not in the standalone build, which
-    // does not use Eigen.
+    // same states; the fit size capped at maxFitHits (tcSeedState::isFitHitsCap); with preferMacroPixelHits, the
+    // macro-pixel hits of the PS modules kept first when a candidate has more hits than its fit size
+    // (tcSeedState::fitSeedStates). Not in the standalone build, which does not use Eigen.
     void fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits,
                          ::lst::FitCorrectionMaps const* fitCorrectionMaps = nullptr,
                          bool fitBothHitsOfOTModules = true,
                          bool moveOTHitsAlongStrips = false,
                          bool combineOTModuleSensors = false,
                          bool fitAllSizesInOneLaunch = false,
-                         uint32_t maxFitHits = 14);
+                         uint32_t maxFitHits = 14,
+                         bool preferMacroPixelHits = false);
 #endif
 
     // functions that map the objects to the appropriate modules

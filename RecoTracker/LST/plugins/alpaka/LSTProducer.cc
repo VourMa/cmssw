@@ -58,6 +58,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           fitAllSizesInOneLaunch_(produceTCSeedStates_ && config.getParameter<bool>("fitAllSizesInOneLaunch")),
           maxFitHits_(produceTCSeedStates_ ? config.getParameter<uint32_t>("maxFitHits")
                                            : lst::tcSeedState::kMaxFitHits),
+          preferMacroPixelHits_(produceTCSeedStates_ && config.getParameter<bool>("preferMacroPixelHits")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           otRecHitsSoAToken_(produceTCSeedStates_ ? device::EDGetToken<reco::Phase2OTRecHitsSoACollection>{consumes(
                                                         config.getParameter<edm::InputTag>("otRecHitsSoA"))}
@@ -84,6 +85,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         throw edm::Exception(edm::errors::Configuration)
             << "LSTProducer: combineOTModuleSensors makes its own selection of the hits of the double-sided OT "
                "modules and needs fitBothHitsOfOTModules";
+      // the choice of the hits to drop pairs the two hits of every double-sided OT module, which only the selection of
+      // both hits of every module without the partner combination collects
+      if (preferMacroPixelHits_ && (!fitBothHitsOfOTModules_ || combineOTModuleSensors_))
+        throw edm::Exception(edm::errors::Configuration)
+            << "LSTProducer: preferMacroPixelHits chooses among the two hits of every double-sided OT module and needs "
+               "fitBothHitsOfOTModules and not combineOTModuleSensors";
       if (!lst::tcSeedState::isFitHitsCap(maxFitHits_))
         throw edm::Exception(edm::errors::Configuration)
             << "LSTProducer: maxFitHits = " << maxFitHits_ << " is not one of the even fit sizes from "
@@ -138,7 +145,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               moveOTHitsAlongStrips_,
               combineOTModuleSensors_,
               fitAllSizesInOneLaunch_,
-              maxFitHits_);
+              maxFitHits_,
+              preferMacroPixelHits_);
 
       // Output
       auto lstTrackCandidates = lst.getTrackCandidates();
@@ -216,6 +224,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "state sits on the same hit); a lower value saves the launches of the larger fit sizes, which run one "
               "after the other on the GPU, at the cost of the hits left out of the fits above it; read only with "
               "produceTCSeedStates");
+      desc.add<bool>("preferMacroPixelHits", false)
+          ->setComment(
+              "when a track candidate has more selected hits than its seed-state fit takes (above maxFitHits or the "
+              "largest fit size), drop first the inner hit of an outermost 2S module (its two strip hits, a few mm "
+              "apart, make the circle fit ill-conditioned), then the strip hit of each PS module, keeping its "
+              "macro-pixel hit, then the outer hit of each 2S module, inside out and never in the outermost OT "
+              "module, then the stride above on the hits left; needs fitBothHitsOfOTModules and not "
+              "combineOTModuleSensors; read only with produceTCSeedStates");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -237,6 +253,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool combineOTModuleSensors_;
     const bool fitAllSizesInOneLaunch_;
     const uint32_t maxFitHits_;
+    const bool preferMacroPixelHits_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::EDGetToken<reco::Phase2OTRecHitsSoACollection> otRecHitsSoAToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;

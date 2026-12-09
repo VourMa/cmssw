@@ -20,8 +20,10 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <alpaka/alpaka.hpp>
@@ -518,7 +520,25 @@ namespace {
     Event event;
     std::vector<Expectation> expectations;   // one per candidate
     std::vector<std::vector<Ref>> partners;  // combineSensors: per candidate the partner of each fitted hit
+    // for some candidates: hits that must be collected, each with the layer slot of its entry
+    std::map<std::size_t, std::vector<std::pair<Ref, int>>> slots;
   };
+
+  // the hits of a hand-built case that must be collected, each in an entry of the given layer slot
+  void checkSlots(Checks& checks,
+                  Event const& event,
+                  Candidate const& candidate,
+                  Output const& out,
+                  std::vector<std::pair<Ref, int>> const& slots) {
+    for (auto const& [ref, slot] : slots) {
+      const uint32_t index = event.index(ref);
+      const auto entry = std::find(out.collected.hits, out.collected.hits + out.collected.n, index);
+      checks.require(
+          entry != out.collected.hits + out.collected.n && out.collected.slot[entry - out.collected.hits] == slot,
+          "collected in an entry of slot " + std::to_string(slot) + ": " + describe(event, &index, 1),
+          candidate.label);
+    }
+  }
 
   // the standard modules of slots first..last
   std::vector<Module> addLayers(Event& event, int first, int last) {
@@ -746,6 +766,34 @@ namespace {
               otHit(modules[4].outer),
               {modules[2].inner},
               {event.slot(pixel, 3), modules[2].outer}});
+    }
+
+    // A pixel track's OT hit and a different OT rechit of an OT slot at the same transverse position, 0.147 cm apart
+    // in z (two rechits in one macro-pixel column of a PS module): one entry, in the pLS slot, with the one of the two
+    // closer to the origin in 3D, else the two would be consecutive nodes of no transverse separation.
+    for (bool pixelTrackInner : {true, false}) {
+      const auto modules = addLayers(event, 2, 6);
+      const float r = layerRadius(2);
+      const Ref other = addOT(event, r, 1.f, 0.5f * r + (pixelTrackInner ? -0.147f : 0.147f));
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      const std::string label = std::string("pT5, an OT hit of a pLS slot at the transverse position of an OT slot ") +
+                                "hit, the " + (pixelTrackInner ? "pLS" : "OT") + " slot's one inner";
+      Candidate& candidate = event.addCandidate(label, LSTObjType::pT5, 0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 6; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      const Ref inner = pixelTrackInner ? pixels[3] : modules[2].inner;
+      const Ref outer = pixelTrackInner ? modules[2].inner : pixels[3];
+      // 13 hits: the pixel hits, the inner one of the two in pLS slot 1, the outer hit of module 2 and modules 3 to 6;
+      // one too many, the smallest separation (0.10 cm) is the outer hit of module 2's, which is dropped
+      expect({tc::Preparation::kFit,
+              13,
+              join(pick(pixels, {0, 1, 2}), std::vector<Ref>{inner}, hitsOf(modules, 3, 6)),
+              otHit(modules[6].outer),
+              {inner, modules[2].outer},
+              {outer}});
+      cases.slots[cases.expectations.size() - 1] = {{inner, 1}, {modules[2].outer, 2}};
     }
 
     // two equal indices in a slot count once
@@ -1088,6 +1136,29 @@ namespace {
               {event.slot(pixel, 3), modules[2].inner},
               {modules[2].outer, modules[3].outer}});
     }
+    {
+      // the inner hit of a module at the transverse position of an OT hit of the pixel track, 0.147 cm closer to the
+      // origin in z (two rechits in one macro-pixel column): it takes the entry of the pLS slot, the outer hit of the
+      // module is dropped
+      const auto modules = addLayers(event, 2, 5);
+      const float r = layerRadius(2);
+      const Ref other = addOT(event, r, 1.f, 0.5f * r + 0.147f);
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      Candidate& candidate = event.addCandidate(
+          "pT5, the inner hit of a module at the transverse position of an OT hit of a pLS slot", LSTObjType::pT5, 0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 5; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      const auto hits = join(pick(pixels, {0, 1, 2}), innerOf(modules, 2, 4), hitsOf(modules, 5, 5));
+      expect({tc::Preparation::kFit,
+              8,
+              hits,
+              otHit(modules[5].outer),
+              {modules[2].inner},
+              {pixels[3], modules[2].outer, modules[3].outer}});
+      cases.slots[cases.expectations.size() - 1] = {{modules[2].inner, 1}};
+    }
     return cases;
   }
 
@@ -1276,6 +1347,165 @@ namespace {
               {modules[2].outer, modules[3].outer}},
              join(none4, none1, outerOf(modules, 3, 3), none2));
     }
+    // the inner hit of an outermost module of equal strips (whose inner hit, appended, would become the partner of the
+    // outer one) at the transverse position of an OT hit of the pixel track and 0.147 cm closer to the origin in z: it
+    // takes the entry of the pLS slot, and the outer hit of the module is a node of its own, with no partner, the
+    // entry before it being of another slot; 7 hits, one too many: the node of slot 2, closest to the last pixel hit,
+    // is dropped
+    {
+      auto modules = addLayers(event, 2, 3);
+      modules[4] = addLayerEqualStrips(event, 4);
+      const float r = layerRadius(4);
+      const Ref other = addOT(event, r, 1.f, 0.5f * r + 0.147f);
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      Candidate& candidate = event.addCandidate(
+          "pT3, the inner hit of an outermost 2S module at the transverse position of an OT hit of a pLS slot",
+          LSTObjType::pT3,
+          0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 4; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      expect({tc::Preparation::kFit,
+              7,
+              join(pick(pixels, {0, 1, 2}), innerOf(modules, 3, 4), outerOf(modules, 4, 4)),
+              otHit(modules[4].outer),
+              {modules[2].inner, modules[4].inner, modules[4].outer},
+              {pixels[3]}},
+             join(none3, outerOf(modules, 3, 3), none2));
+      cases.slots[cases.expectations.size() - 1] = {{modules[4].inner, 1}, {modules[4].outer, 4}};
+    }
+    // an OT hit of the pixel track and a hit of the candidate at the same transverse position, 0.147 cm apart in z, the
+    // candidate's hit closer to the origin: it takes the entry of the pLS slot, and its would-be partner, the other hit
+    // of its module, becomes the partner of that entry, which has none
+    {
+      // the inner hit of a module other than the outermost one: its outer hit is the entry's partner
+      const auto modules = addLayers(event, 2, 5);
+      const Row twin = event.ot[modules[2].inner.row];
+      const Ref other = addOT(event, twin.x, twin.y, twin.z + 0.147f);
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      Candidate& candidate = event.addCandidate(
+          "pT5, the inner hit of a module at the transverse position of an OT hit of a pLS slot, the outer hit its "
+          "partner",
+          LSTObjType::pT5,
+          0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 5; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      expect({tc::Preparation::kFit,
+              8,
+              join(pick(pixels, {0, 1, 2}), innerOf(modules, 2, 4), hitsOf(modules, 5, 5)),
+              otHit(modules[5].outer),
+              {},
+              {pixels[3], modules[2].outer}},
+             join(none3, outerOf(modules, 2, 4), none2));
+      cases.slots[cases.expectations.size() - 1] = {{modules[2].inner, 1}};
+    }
+    {
+      // the OT hit of the pixel track closer to the origin, and on another sensor than the inner hit of the module
+      // (each OT row of the test is a sensor of its own): the entry keeps it, with no partner, and the outer hit of the
+      // module, the would-be partner, is dropped
+      const auto modules = addLayers(event, 2, 5);
+      const Row twin = event.ot[modules[2].inner.row];
+      const Ref other = addOT(event, twin.x, twin.y, twin.z - 0.147f);
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      Candidate& candidate = event.addCandidate(
+          "pT5, the inner hit of a module at the transverse position of a closer OT hit of a pLS slot on another "
+          "sensor, no partner",
+          LSTObjType::pT5,
+          0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 5; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      expect({tc::Preparation::kFit,
+              8,
+              join(pixels, innerOf(modules, 3, 4), hitsOf(modules, 5, 5)),
+              otHit(modules[5].outer),
+              {},
+              {modules[2].inner, modules[2].outer}},
+             join(none4, outerOf(modules, 3, 4), none2));
+      cases.slots[cases.expectations.size() - 1] = {{pixels[3], 1}};
+    }
+    {
+      // the outer hit of an outermost module of equal strips: the inner hit, its would-be partner, is the entry's
+      // partner
+      auto modules = addLayers(event, 2, 3);
+      modules[4] = addLayerEqualStrips(event, 4);
+      const Row twin = event.ot[modules[4].outer.row];
+      const Ref other = addOT(event, twin.x, twin.y, twin.z + 0.147f);
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      Candidate& candidate = event.addCandidate(
+          "pT3, the outer hit of an outermost 2S module at the transverse position of an OT hit of a pLS slot, the "
+          "inner hit its partner",
+          LSTObjType::pT3,
+          0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 4; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      expect({tc::Preparation::kFit,
+              6,
+              join(pick(pixels, {0, 1, 2}), innerOf(modules, 2, 3), outerOf(modules, 4, 4)),
+              otHit(modules[4].outer),
+              {},
+              {pixels[3], modules[4].inner}},
+             join(none3, outerOf(modules, 2, 3), innerOf(modules, 4, 4)));
+      cases.slots[cases.expectations.size() - 1] = {{modules[4].outer, 1}};
+    }
+    {
+      // the inner hit of a degenerate outermost pair: the dropped outer hit is the entry's partner
+      auto modules = addLayers(event, 2, 3);
+      modules[4] = addModule(event, layerRadius(4), 0.f, 0.f, 0.3f);
+      const Row twin = event.ot[modules[4].inner.row];
+      const Ref other = addOT(event, twin.x, twin.y, twin.z + 0.147f);
+      const uint32_t pixel = addPixelTrack(event, {{3.f}, {7.f}, {11.f}, {0.f, int(other.row)}}, 5);
+      Candidate& candidate = event.addCandidate(
+          "pT3, the inner hit of a degenerate outermost pair at the transverse position of an OT hit of a pLS slot",
+          LSTObjType::pT3,
+          0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 4; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      const auto pixels = pixelHitsOf(event, pixel);
+      expect({tc::Preparation::kFit,
+              6,
+              join(pick(pixels, {0, 1, 2}), innerOf(modules, 2, 4)),
+              otHit(modules[4].inner),
+              {},
+              {pixels[3], modules[4].outer}},
+             join(none3, outerOf(modules, 2, 4)));
+      cases.slots[cases.expectations.size() - 1] = {{modules[4].inner, 1}};
+    }
+    {
+      // The outer hit of an outermost module of equal strips at the transverse position of the inner hit of a module
+      // other than the outermost one, which has a partner (an unphysical layout, the outer hit 60 cm from the origin
+      // in z): the entry keeps its partner and the inner hit of the outermost module, its would-be partner, is a node.
+      auto modules = addLayers(event, 2, 4);
+      const Row twin = event.ot[modules[2].inner.row];
+      const Ref inner = addOT(event, layerRadius(5), 1.f, 0.5f * layerRadius(5));
+      const Ref outer = addOT(event, twin.x, twin.y, 60.f);
+      event.ot[outer.row].varY = event.ot[inner.row].varY;
+      tcSeedStateTest::setOTCovariance(event, event.ot[outer.row]);
+      modules[5] = {inner, outer};
+      const uint32_t pixel = addStandardPixelTrack(event);
+      Candidate& candidate = event.addCandidate(
+          "pT3, the outer hit of an outermost 2S module at the transverse position of a node with a partner",
+          LSTObjType::pT3,
+          0);
+      event.setPixelSlots(candidate, pixel);
+      for (int slot = 2; slot <= 5; ++slot)
+        setModule(candidate, slot, modules[slot]);
+      expect({tc::Preparation::kFit,
+              8,
+              join(pixelHitsOf(event, pixel), innerOf(modules, 2, 5)),
+              otHit(modules[5].inner),
+              {},
+              {modules[5].outer}},
+             join(none4, outerOf(modules, 2, 4), none1));
+      cases.slots[cases.expectations.size() - 1] = {{modules[5].inner, 5}, {modules[2].inner, 2}};
+    }
     return cases;
   }
 
@@ -1359,6 +1589,8 @@ int main() {
     for (std::size_t i = 0; i < outputs.size(); ++i) {
       checkProperties(checks, cases.event, cases.event.candidates[i], outputs[i]);
       checkExpectation(checks, cases.event, cases.event.candidates[i], outputs[i], cases.expectations[i]);
+      if (auto const slots = cases.slots.find(i); slots != cases.slots.end())
+        checkSlots(checks, cases.event, cases.event.candidates[i], outputs[i], slots->second);
     }
     std::cout << "  " << outputs.size() << " hand-built candidates: " << checks.count - checks.failures << " of "
               << checks.count << " checks passed\n";
@@ -1371,6 +1603,8 @@ int main() {
       Candidate const& candidate = oneHitCases.event.candidates[i];
       checkProperties(oneHitChecks, oneHitCases.event, candidate, oneHitOutputs[i]);
       checkExpectation(oneHitChecks, oneHitCases.event, candidate, oneHitOutputs[i], oneHitCases.expectations[i]);
+      if (auto const slots = oneHitCases.slots.find(i); slots != oneHitCases.slots.end())
+        checkSlots(oneHitChecks, oneHitCases.event, candidate, oneHitOutputs[i], slots->second);
       checkOneHitPerModule(oneHitChecks, oneHitCases.event, candidate, oneHitOutputs[i]);
       checkProperties(oneHitChecks, oneHitCases.event, candidate, bothHitsOutputs[i]);
       std::cout << "    " << candidate.label << ": fit size " << bothHitsOutputs[i].selection.nFit
@@ -1387,6 +1621,8 @@ int main() {
       Candidate const& candidate = combineCases.event.candidates[i];
       checkProperties(combineChecks, combineCases.event, candidate, combineOutputs[i]);
       checkExpectation(combineChecks, combineCases.event, candidate, combineOutputs[i], combineCases.expectations[i]);
+      if (auto const slots = combineCases.slots.find(i); slots != combineCases.slots.end())
+        checkSlots(combineChecks, combineCases.event, candidate, combineOutputs[i], slots->second);
       checkOneHitPerModule(combineChecks, combineCases.event, candidate, combineOutputs[i]);
       checkPartners(combineChecks, combineCases.event, candidate, combineOutputs[i]);
       checkRecords(combineChecks, combineCases.event, candidate, combineOutputs[i], true);

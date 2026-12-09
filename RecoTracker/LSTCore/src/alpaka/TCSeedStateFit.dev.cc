@@ -23,7 +23,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
     // one thread per track candidate: prepareCandidate, then its entry in the list of its fit size or the counter of
     // why it is not fitted; with a strip rule on (stripRules not null), also the candidate's strip-rule records, with
-    // the partners of combineSensors; the fit sizes capped at maxFitHits
+    // the partners of combineSensors; the fit sizes capped at maxFitHits, the hits above the fit size chosen with
+    // preferMacroPixelHits
     struct PrepareFitsKernel {
       ALPAKA_FN_ACC void operator()(Acc1D const& acc,
                                     ::lst::LSTInputConstView input,
@@ -37,7 +38,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                     bool fitBothHitsOfOTModules,
                                     bool combineSensors,
                                     StripRuleRecords* stripRules,
-                                    uint32_t maxFitHits) const {
+                                    uint32_t maxFitHits,
+                                    bool preferMacroPixelHits) const {
         const InputHits inputHits{input.hits(), input.hitsIT(), input.pixelSeeds(), input.hits().nHitsOT(), otHits};
         for (uint32_t candidate : cms::alpakatools::uniform_elements(acc, nTCs)) {
           Collected collected;
@@ -52,7 +54,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                            states[candidate],
                                                            combineSensors,
                                                            stripRules != nullptr ? stripRules + candidate : nullptr,
-                                                           maxFitHits);
+                                                           maxFitHits,
+                                                           preferMacroPixelHits);
           if (preparation == Preparation::kPLS) {
             alpaka::atomicAdd(acc, &counters->nNotFittedPLS, 1u, alpaka::hierarchy::Blocks{});
           } else if (preparation == Preparation::kTooFewHits) {
@@ -178,7 +181,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                    Scratch const& scratch,
                    bool fitBothHitsOfOTModules,
                    StripRuleOptions const& stripRules,
-                   uint32_t maxFitHits) {
+                   uint32_t maxFitHits,
+                   bool preferMacroPixelHits) {
     if (nTCs == 0)
       return;
     // one track candidate per thread, with its collected hits in local memory
@@ -197,7 +201,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                         fitBothHitsOfOTModules,
                         stripRules.partners,
                         stripRules.any() ? scratch.stripRules : nullptr,
-                        maxFitHits);
+                        maxFitHits,
+                        preferMacroPixelHits);
   }
 
   void fillSeedStates(Queue& queue,
@@ -234,10 +239,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      bool fitBothHitsOfOTModules,
                      StripRuleOptions const& stripRules,
                      bool fitAllSizesInOneLaunch,
-                     uint32_t maxFitHits) {
+                     uint32_t maxFitHits,
+                     bool preferMacroPixelHits) {
     auto counters = cms::alpakatools::make_device_view(queue, *scratch.counters);
     alpaka::memset(queue, counters, 0);
-    prepareFits(queue, input, otHits, candidates, nTCs, scratch, fitBothHitsOfOTModules, stripRules, maxFitHits);
+    prepareFits(queue,
+                input,
+                otHits,
+                candidates,
+                nTCs,
+                scratch,
+                fitBothHitsOfOTModules,
+                stripRules,
+                maxFitHits,
+                preferMacroPixelHits);
     // The precomputed material walk: the moments of every gap of every fit, in a buffer of the event that is freed in
     // queue order after the fits that read it. One thread per gap. The gap kernel is compiled with either setting of
     // brokenline::kOuterPrecomputedWalk and launched only with true.

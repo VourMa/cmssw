@@ -25,9 +25,11 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
-  // Two hits of one layer slot whose transverse positions are closer than this are degenerate for the circle fit.
-  // It happens to the two sensors of a 2S endcap module crossed by a straight enough track;
-  // the line fit is not affected, the two hits still being apart in z.
+  // Two collected hits whose transverse positions are closer than this are degenerate for the circle fit, whose arc
+  // length would not step between them; the line fit is not affected, the two hits still being apart in z. It happens
+  // to the two sensors of a 2S endcap module crossed by a straight enough track, and to a pixel track's OT hit and
+  // another rechit in the same macro-pixel column of a flat barrel PS module, which then have the same x-y and are a
+  // macro-pixel length apart in z.
   // The outer hit of such a pair is not fitted. The value, squared in cm^2, sits between the coincidences
   // left by the float rounding of the global transforms of the two sensors (below 1e-5 cm) and the genuine
   // separations of the two sensors (from a few 1e-3 cm).
@@ -41,6 +43,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
   // the most hits a track candidate can have: two per layer slot
   constexpr uint32_t kMaxCandidateHits = ::lst::Params_TC::kHits;
+
+  // The two hits of a double-sided OT module whose coarse variances (along the strip) differ by more than this ratio
+  // are taken for the macro-pixel and the strip hit of a PS module (preferMacroPixelHits in chooseFitHits): their
+  // local y errors differ by a factor of about 17 (1.5 mm macro-pixels, 2.5 cm strips), while the two strip sensors of
+  // a 2S module have equal ones.
+  constexpr float kPSCoarseVarianceRatio = 4.f;
 
   // The pixel hits of pT3 and pT5 are fitted with their OT hits; a T5 or a T4 has none,
   // and a pLS is not fitted here (its seed state is the one of its pixel track).
@@ -145,6 +153,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     float x[kMaxCandidateHits], y[kMaxCandidateHits], d2[kMaxCandidateHits];
     // the hit on the other sensor of the hit's module, which is not a node of its own (combineSensors), or kNoPartner
     uint32_t partner[kMaxCandidateHits];
+    // the layer slot the hit was collected from, so that the two hits of an OT module are known after the sort
+    uint8_t slot[kMaxCandidateHits];
   };
 
   // The hits of the fit of a track candidate.
@@ -161,7 +171,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   //   the candidate's outer object too, and LSTOutputConverter skips such a shared hit when it builds the seed's hits.
   // - of the two hits of a slot, the one closer to the origin in 3D comes first, and the other one is dropped if the
   //   pair is degenerate (kMaxDegenerateSeparation2), so that the inner hit of a degenerate outermost pair is the last
-  //   hit; when one hit of a slot is skipped as a copy, the other one is tested against that copy the same way;
+  //   hit; any hit is likewise tested against every hit already collected, of any slot (a pixel track's OT hit and
+  //   another rechit in the same macro-pixel column of a flat barrel PS module have the same x-y): if degenerate, it
+  //   is not appended, and the earlier entry keeps its slot and partner and holds the one of the two closer to the
+  //   origin in 3D. The slot sets no partner on an entry that is not its own, but as stated for combineSensors below;
   // - a slot always holds two hit indices; an empty second index is read as the first one;
   // - without fitBothHitsOfOTModules, an OT layer slot other than the outermost one of the candidate keeps only the hit
   //   closer to the origin in 3D, the lower sensor of its double-sided module (the macro-pixel hit of a PS module, the
@@ -178,7 +191,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   //   than the inner one (a 2S module, whose two strips are equally long); otherwise (a PS module, whose outer hit is
   //   on the strip sensor and inner one on the macro-pixel sensor, which measures the coarse coordinate far better)
   //   both stay nodes, the partner carrying only the precise coordinate. When the pair is degenerate, the dropped
-  //   outer hit becomes the partner of the inner one. Every other hit has no partner (kNoPartner).
+  //   outer hit becomes the partner of the inner one. When a node is not appended, being degenerate with an earlier
+  //   entry, its would-be partner (the outer hit of a slot other than the outermost one, the dropped outer hit of a
+  //   degenerate outermost pair, the inner hit of an outermost 2S module) becomes the partner of that entry if the
+  //   entry has none and holds that node or another hit of its sensor (two rechits of one macro-pixel column), so that
+  //   the would-be partner is the other sensor's hit for the entry too; otherwise the entry keeps its own and the
+  //   would-be partner is dropped, but for the inner hit of an outermost 2S module, which is then a node. When the
+  //   inner hit of an outermost pair that is not degenerate is not appended, the outer hit is a node without partner.
+  //   Every other hit has no partner (kNoPartner).
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void collectHits(InputHits const& input,
                                                   ::lst::Params_TC::ArrayUxHits const& slots,
                                                   bool pixelSlots,
@@ -209,9 +229,48 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     };
     // the partner of the hits the slot pushes
     uint32_t slotPartner = kNoPartner;
-    auto push = [&](uint32_t h, uint32_t otHit, float x, float y, float z) {
+    // the slot that pushes
+    uint8_t pushingSlot = 0;
+    // the entry of the last hit that push did not append
+    uint32_t mergedEntry = 0;
+    // Appends a hit, unless it is degenerate with a hit already collected from any slot: that entry then keeps its
+    // place, slot and partner and holds the one of the two closer to the origin in 3D, and the OT index of the hit
+    // points to it, so that a later copy of the hit is a duplicate. Returns whether the hit was appended.
+    auto push = [&](uint32_t h, uint32_t otHit, float x, float y, float z) -> bool {
+      for (uint32_t i = 0; i < n; ++i) {
+        const float dx = x - collected.x[i], dy = y - collected.y[i];
+        if (dx * dx + dy * dy < kMaxDegenerateSeparation2) {
+          mergedEntry = i;
+          if (x * x + y * y + z * z < collected.d2[i]) {
+            set(i, h, otHit, x, y, z);
+          } else if (otHit != kNoOTHit) {
+            seenOT[nSeen] = otHit;
+            seenAt[nSeen] = i;
+            ++nSeen;
+          }
+          return false;
+        }
+      }
       collected.partner[n] = slotPartner;
+      collected.slot[n] = pushingSlot;
       set(n++, h, otHit, x, y, z);
+      return true;
+    };
+    // With combineSensors: partner p, the would-be partner of hit h that push did not append, for the entry h went to,
+    // if the entry has none and holds h or another hit of the sensor of h (the OT module table has one entry per
+    // sensor), so that p is the hit of the other sensor of the entry's module; returns whether it is taken.
+    auto partnerMerged = [&](uint32_t h, uint32_t p) -> bool {
+      if (collected.partner[mergedEntry] != kNoPartner)
+        return false;
+      const uint32_t e = collected.hits[mergedEntry];
+      if (e != h) {
+        const uint32_t otE = input.otIndex(e), otH = input.otIndex(h);
+        if (otE == kNoOTHit || otH == kNoOTHit ||
+            input.otHits.otRecHits.moduleIndex()[otE] != input.otHits.otRecHits.moduleIndex()[otH])
+          return false;
+      }
+      collected.partner[mergedEntry] = p;
+      return true;
     };
     // one node per double-sided OT module, but in the outermost one
     const bool oneHitPerModule = !fitBothHitsOfOTModules || combineSensors;
@@ -231,6 +290,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
         continue;
       uint32_t h1 = slots[slot][1] == ::lst::kTCEmptyHitIdx ? h0 : slots[slot][1];
       slotPartner = kNoPartner;
+      pushingSlot = static_cast<uint8_t>(slot);
       if (oneHitPerModule && slot >= ::lst::Params_TC::kPixelLayerSlots && slot < outermostOTSlot) {
         // only the inner hit of the module, by the order the pair takes below
         float xa, ya, za, xb, yb, zb;
@@ -267,32 +327,47 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
             continue;
           }
         }
-        push(h, ot, x, y, z);
+        // the inner hit of a module not appended: its partner (combineSensors) goes to the entry it went to, if the
+        // entry has none and is on its sensor
+        if (!push(h, ot, x, y, z) && slotPartner != kNoPartner)
+          partnerMerged(h, slotPartner);
         continue;
       }
       const bool swap = x0 * x0 + y0 * y0 + z0 * z0 > x1 * x1 + y1 * y1 + z1 * z1;
-      if (swap)
-        push(h1, ot1, x1, y1, z1);
-      else
-        push(h0, ot0, x0, y0, z0);
+      // when the inner hit is not appended (degenerate with a hit of an earlier slot), entry n - 1 is not its own, and
+      // the slot sets a partner on the entry the inner hit went to only by partnerMerged
+      const bool innerPushed = swap ? push(h1, ot1, x1, y1, z1) : push(h0, ot0, x0, y0, z0);
       const float dx = x1 - x0, dy = y1 - y0;
       const bool combineOutermost = combineSensors && slot == outermostOTSlot;
       if (dx * dx + dy * dy < kMaxDegenerateSeparation2) {
-        if (combineOutermost)
-          collected.partner[n - 1] = swap ? h0 : h1;
+        // the dropped outer hit becomes the partner of the inner one, or of the entry the inner one went to (if the
+        // entry has none and is on the inner hit's sensor)
+        if (combineOutermost) {
+          if (innerPushed)
+            collected.partner[n - 1] = swap ? h0 : h1;
+          else
+            partnerMerged(swap ? h1 : h0, swap ? h0 : h1);
+        }
         continue;
       }
-      if (combineOutermost && input.coarseVariance(swap ? h0 : h1) <= input.coarseVariance(swap ? h1 : h0)) {
+      if (combineOutermost && innerPushed &&
+          input.coarseVariance(swap ? h0 : h1) <= input.coarseVariance(swap ? h1 : h0)) {
         // the inner hit just pushed becomes the partner of the outer one
         if (nSeen > 0 && seenAt[nSeen - 1] == n - 1)
           --nSeen;
         --n;
         slotPartner = swap ? h1 : h0;
       }
-      if (swap)
-        push(h0, ot0, x0, y0, z0);
-      else
-        push(h1, ot1, x1, y1, z1);
+      const bool outerPushed = swap ? push(h0, ot0, x0, y0, z0) : push(h1, ot1, x1, y1, z1);
+      if (!outerPushed && slotPartner != kNoPartner && !partnerMerged(swap ? h0 : h1, slotPartner)) {
+        // the outer hit went to an entry that has a partner already or is on another sensor: its would-be partner, the
+        // inner hit, is a node
+        slotPartner = kNoPartner;
+        if (swap)
+          push(h1, ot1, x1, y1, z1);
+        else
+          push(h0, ot0, x0, y0, z0);
+      }
     }
     collected.n = n;
   }
@@ -303,6 +378,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
       const uint32_t h = collected.hits[i];
       const float x = collected.x[i], y = collected.y[i], d2 = collected.d2[i];
       const uint32_t partner = collected.partner[i];
+      const uint8_t slot = collected.slot[i];
       uint32_t j = i;
       while (j > 0 && collected.d2[j - 1] > d2) {
         collected.hits[j] = collected.hits[j - 1];
@@ -310,6 +386,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
         collected.y[j] = collected.y[j - 1];
         collected.d2[j] = collected.d2[j - 1];
         collected.partner[j] = collected.partner[j - 1];
+        collected.slot[j] = collected.slot[j - 1];
         --j;
       }
       collected.hits[j] = h;
@@ -317,17 +394,25 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
       collected.y[j] = y;
       collected.d2[j] = d2;
       collected.partner[j] = partner;
+      collected.slot[j] = slot;
     }
   }
 
   // m of the nSrc hits of src, in their order: every pixel hit, and the OT hits by a uniform stride rounded to the
   // nearest hit with the outermost OT hit forced, for its lever arm Requires nSrc >= m and at most m pixel hits.
+  // Only the hits of src whose bit is set in `kept` are taken (bit i for src[i]; all by default), as if the others were
+  // not in src.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void strideKeepingPixels(
-      InputHits const& input, uint32_t const* src, uint32_t nSrc, uint32_t m, uint32_t* dst) {
-    int nPixel = 0;
-    for (uint32_t i = 0; i < nSrc; ++i)
+      InputHits const& input, uint32_t const* src, uint32_t nSrc, uint32_t m, uint32_t* dst, uint32_t kept = ~0u) {
+    static_assert(kMaxCandidateHits <= 32, "the kept hits of a track candidate are bits of a 32-bit mask");
+    int nPixel = 0, nKept = 0;
+    for (uint32_t i = 0; i < nSrc; ++i) {
+      if (((kept >> i) & 1u) == 0)
+        continue;
+      ++nKept;
       nPixel += input.isPixel(src[i]) ? 1 : 0;
-    const int nOT = static_cast<int>(nSrc) - nPixel;
+    }
+    const int nOT = nKept - nPixel;
     const int nWantOT = static_cast<int>(m) - nPixel;
     float increment = nWantOT > 0 ? static_cast<float>(nOT) / static_cast<float>(nWantOT) : 0.f;
     if (increment < 1.f)
@@ -336,6 +421,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     int nextOT = nWantOT > 0 ? (nWantOT == 1 ? nOT - 1 : 0) : -1;
     int nOut = 0, iOT = 0, kOT = 0;
     for (uint32_t i = 0; i < nSrc && nOut < static_cast<int>(m); ++i) {
+      if (((kept >> i) & 1u) == 0)
+        continue;
       if (input.isPixel(src[i])) {
         dst[nOut++] = src[i];
         continue;
@@ -355,6 +442,74 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     }
   }
 
+  // The nFit hits of the fit among the n > nFit collected hits, in their order, that keep the macro-pixel hit of every
+  // PS module where they can (preferMacroPixelHits in chooseFitHits). The two collected hits of one OT layer slot (the
+  // two sensors of a double-sided module, Collected::slot) are a pair; hits are dropped until nFit are left:
+  // - first, if the outermost OT layer slot holds a pair whose coarse variances are within kPSCoarseVarianceRatio of
+  //   each other (a 2S module, whose two strips are equally long), its inner hit: the two strip hits of the last
+  //   module lie a few mm apart in the transverse plane, and two nodes that close at the end of the fit make the
+  //   circle fit ill-conditioned; an outermost PS module keeps both its hits;
+  // - then, the pairs of the other layer slots taken inside out, by their inner hit: of each pair whose coarse
+  //   variances differ by more than kPSCoarseVarianceRatio (a PS module), the hit of the larger one, the strip hit;
+  // - then, of each pair still whole (a 2S module), its outer hit;
+  // - then, if more than nFit hits are left, strideKeepingPixels on them.
+  // No step drops a pixel hit or the outermost hit (the state sits on it); the last two steps leave the outermost OT
+  // layer slot alone.
+  ALPAKA_FN_ACC ALPAKA_FN_INLINE void chooseFitHitsKeepingMacroPixels(InputHits const& input,
+                                                                      Collected const& collected,
+                                                                      uint32_t nFit,
+                                                                      uint32_t* dst) {
+    const uint32_t n = collected.n;
+    int outermostOTSlot = -1;
+    for (uint32_t i = 0; i < n; ++i)
+      if (collected.slot[i] >= ::lst::Params_TC::kPixelLayerSlots && collected.slot[i] > outermostOTSlot)
+        outermostOTSlot = collected.slot[i];
+    // bit i for collected hit i (strideKeepingPixels)
+    uint32_t kept = n < 32 ? (1u << n) - 1u : ~0u;
+    uint32_t nKept = n;
+    if (outermostOTSlot >= 0) {
+      // the hits of the outermost OT layer slot: the outermost collected hit and, if the slot has a second one, another
+      int other = -1;
+      for (uint32_t i = 0; i + 1 < n; ++i)
+        if (collected.slot[i] == outermostOTSlot)
+          other = static_cast<int>(i);
+      if (other >= 0 && collected.slot[n - 1] == outermostOTSlot) {
+        const float vi = input.coarseVariance(collected.hits[other]), vj = input.coarseVariance(collected.hits[n - 1]);
+        const float larger = vi > vj ? vi : vj, smaller = vi > vj ? vj : vi;
+        if (!(larger > kPSCoarseVarianceRatio * smaller) && !input.isPixel(collected.hits[other])) {
+          kept &= ~(1u << other);
+          --nKept;
+        }
+      }
+    }
+    for (int step = 0; step < 2 && nKept > nFit; ++step) {
+      for (uint32_t i = 0; i + 1 < n && nKept > nFit; ++i) {
+        const int slot = collected.slot[i];
+        if (slot < ::lst::Params_TC::kPixelLayerSlots || slot == outermostOTSlot || ((kept >> i) & 1u) == 0)
+          continue;
+        // the other hit of the slot, outside hit i
+        uint32_t j = i + 1;
+        while (j < n && collected.slot[j] != slot)
+          ++j;
+        if (j == n || ((kept >> j) & 1u) == 0)
+          continue;
+        uint32_t drop = j;
+        if (step == 0) {
+          const float vi = input.coarseVariance(collected.hits[i]), vj = input.coarseVariance(collected.hits[j]);
+          const float larger = vi > vj ? vi : vj, smaller = vi > vj ? vj : vi;
+          if (!(larger > kPSCoarseVarianceRatio * smaller))
+            continue;
+          drop = vj > vi ? j : i;
+        }
+        if (drop == n - 1 || input.isPixel(collected.hits[drop]))
+          continue;
+        kept &= ~(1u << drop);
+        --nKept;
+      }
+    }
+    strideKeepingPixels(input, collected.hits, n, nFit, dst, kept);
+  }
+
   // The hits of the fit among the collected hits, ordered inside out (fitSize):
   // - as many as the fit size: all of them;
   // - one more: the hit at the smallest transverse separation from the previous hit is dropped, as the hit that adds
@@ -362,11 +517,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   //   puts its state on its last hit); without such a hit, the stride below;
   // - more: the fit size by strideKeepingPixels.
   // With the cap maxFitHits (isFitHitsCap), the fit size is that of fitSize(n, maxFitHits): above the cap, the same
-  // rules with maxFitHits as the largest fit size.
+  // rules with maxFitHits as the largest fit size. With preferMacroPixelHits, more collected hits than the fit size are
+  // chosen by chooseFitHitsKeepingMacroPixels instead (both rules above): the two strip hits of an outermost 2S module
+  // are a few mm apart, which makes the circle fit ill-conditioned, so its inner hit goes first, then the strip hits
+  // of the PS modules, then the outer hits of the 2S modules. It needs the collected hits of fitBothHitsOfOTModules
+  // without combineSensors (collectHits), which give the two hits of every module.
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void chooseFitHits(InputHits const& input,
                                                     Collected const& collected,
                                                     Selection& selection,
-                                                    uint32_t maxFitHits = kMaxFitHits) {
+                                                    uint32_t maxFitHits = kMaxFitHits,
+                                                    bool preferMacroPixelHits = false) {
     const uint32_t n = collected.n;
     const uint32_t nFit = fitSize(n, maxFitHits);
     selection.nCollected = n;
@@ -376,6 +536,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     if (n == nFit) {
       for (uint32_t i = 0; i < n; ++i)
         selection.hits[i] = collected.hits[i];
+      return;
+    }
+    if (preferMacroPixelHits) {
+      chooseFitHitsKeepingMacroPixels(input, collected, nFit, selection.hits);
       return;
     }
     if (n == nFit + 1) {
@@ -459,7 +623,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
   // The work of the prepare kernel for one track candidate; fitBothHitsOfOTModules and combineSensors as in
   // collectHits. records: if not null, the strip-rule records of the hits of the fit (fillStripRuleRecords), with the
-  // partners of combineSensors. maxFitHits: the cap of the fit size (chooseFitHits).
+  // partners of combineSensors. maxFitHits: the cap of the fit size, and preferMacroPixelHits: keep the macro-pixel
+  // hits of the PS modules when hits are dropped (chooseFitHits; only with fitBothHitsOfOTModules and without
+  // combineSensors).
   ALPAKA_FN_ACC ALPAKA_FN_INLINE Preparation prepareCandidate(InputHits const& input,
                                                               ::lst::Params_TC::ArrayUxHits const& slots,
                                                               ::lst::LSTObjType type,
@@ -470,7 +636,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                                               ::lst::FittedState& state,
                                                               bool combineSensors = false,
                                                               StripRuleRecords* records = nullptr,
-                                                              uint32_t maxFitHits = kMaxFitHits) {
+                                                              uint32_t maxFitHits = kMaxFitHits,
+                                                              bool preferMacroPixelHits = false) {
     collected.n = 0;
     selection.nCollected = 0;
     selection.nFit = 0;
@@ -480,7 +647,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     }
     collectHits(input, slots, usesPixelSlots(type), fitBothHitsOfOTModules, collected, combineSensors);
     sortInsideOut(collected);
-    chooseFitHits(input, collected, selection, maxFitHits);
+    chooseFitHits(input, collected, selection, maxFitHits, preferMacroPixelHits);
     if (selection.nFit == 0) {
       setUnfit(state, ::lst::kInvalidU32Idx);
       return Preparation::kTooFewHits;
