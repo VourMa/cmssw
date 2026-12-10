@@ -24,14 +24,16 @@ namespace lstInputDevice {
   using ::lst::FitHit;
   using ::lst::FittedState;
 
-  // The Broken Line Fit of a pixel track (the full fit) uses 4, 6, 8, 10, 12 or 14 hits, one fit kernel per size: a
-  // track is fitted with the largest size not above its hit count, its hits taken with a uniform stride that keeps
-  // the first and the last hit. Tracks with fewer than kMinFitHits hits, the fewest a pixel track has, are not
-  // fitted. Even sizes only, because each fit kernel costs GPU time whatever the number of tracks it fits, while a
-  // track whose hit count lies between two sizes loses only one hit to the stride.
-  constexpr uint32_t kNumFitSizes = 6;
+  // The Broken Line Fit of a pixel track (the full fit) uses 4, 6, 8 or 10 hits, one fit kernel per size: a track is
+  // fitted with the largest size not above its hit count, its hits taken with a uniform stride that keeps the first
+  // and the last hit. Tracks with fewer than kMinFitHits hits, the fewest a pixel track has, are not fitted. Even sizes
+  // only, because each fit kernel costs GPU time whatever the number of tracks it fits, while a track whose hit count
+  // lies between two sizes loses only one hit to the stride. At most kMaxFitHits hits, as in the seed-state fit of the
+  // track candidates: the time of a fit grows with its number of hits, and the stride over a longer track keeps its
+  // first and last hits, which set the lever arm.
+  constexpr uint32_t kNumFitSizes = 4;
   constexpr uint32_t kMinFitHits = 4;
-  constexpr uint32_t kMaxFitHits = 14;
+  constexpr uint32_t kMaxFitHits = 10;
   // the inner-tracker-only fit, for the seeds that the output converter may rebuild without their OT hits
   constexpr uint32_t kITFitHits = 3;
   // the largest pixel-track hit count: the hit counts are 8-bit columns

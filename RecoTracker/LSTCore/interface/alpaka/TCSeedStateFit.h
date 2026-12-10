@@ -17,23 +17,22 @@
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
 
-  // The numbers of hits the fit uses, one fit kernel each: 14, 12, 10, 8, 6 and 5. A track candidate whose hit
-  // selection keeps nSelected hits is fitted with all of them when nSelected is one of these numbers, with one hit
-  // less when nSelected - 1 is, and with kMaxFitHits hits taken by a stride above kMaxFitHits + 1; below kMinFitHits
-  // it is not fitted. The even sizes are the hit counts of the candidates whose two hits per layer all survive (T4,
-  // T5, pT3, pT5); dropping one hit of an odd count keeps the number of fit kernels small, and the size 5 lets a
-  // candidate left with 5 hits be fitted.
-  constexpr uint32_t kNumFitSizes = 6;
-  constexpr uint32_t kMaxFitHits = 14;
+  // The numbers of hits the fit uses, one fit kernel each: 10, 8, 6 and 5. A track candidate whose hit selection keeps
+  // nSelected hits is fitted with all of them when nSelected is one of these numbers, and otherwise with the largest
+  // of them below nSelected, the hits chosen by chooseFitHits (TCSeedStateSelection.h); below kMinFitHits it is not
+  // fitted. The even sizes are the hit counts of the candidates whose two hits per layer all survive (T4, T5, pT3,
+  // pT5); dropping one hit of an odd count keeps the number of fit kernels small, and the size 5 lets a candidate left
+  // with 5 hits be fitted. A candidate has up to two hits per layer slot, but the fit takes at most kMaxFitHits of
+  // them: the time of a fit on a GPU grows with its number of hits, and the hits that the choice drops first are the
+  // second hits of double-sided modules, a few mm from the hits that stay; with them dropped, the tracks built from
+  // these seeds showed no measurable change in efficiency, fake and duplicate rates, or resolution.
+  constexpr uint32_t kNumFitSizes = 4;
+  constexpr uint32_t kMaxFitHits = 10;
   constexpr uint32_t kMinFitHits = 5;
 
   // the number of hits of the fit of nSelected selected hits: the largest fit size not above nSelected, 0 below the
   // smallest one
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitSize(uint32_t nSelected) {
-    if (nSelected >= 14)
-      return 14;
-    if (nSelected >= 12)
-      return 12;
     if (nSelected >= 10)
       return 10;
     if (nSelected >= 8)
@@ -45,15 +44,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     return 0;
   }
 
-  // the list of the fits of nFit hits, one per fit size: 0 for 14 hits, then 12, 10, 8, 6, and 5 for 5 hits
+  // the list of the fits of nFit hits, one per fit size: 0 for 10 hits, then 8, 6, and 5 for 5 hits
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr uint32_t fitList(uint32_t nFit) {
     return nFit == kMinFitHits ? kNumFitSizes - 1 : (kMaxFitHits - nFit) / 2;
   }
 
   static_assert(fitSize(kMaxFitHits) == kMaxFitHits && fitSize(kMinFitHits) == kMinFitHits &&
                 fitSize(kMinFitHits - 1) == 0);
-  static_assert(fitList(14) == 0 && fitList(12) == 1 && fitList(10) == 2 && fitList(8) == 3 && fitList(6) == 4 &&
-                fitList(5) == kNumFitSizes - 1);
+  static_assert(fitSize(::lst::Params_TC::kHits) == kMaxFitHits && fitSize(kMaxFitHits + 1) == kMaxFitHits &&
+                    fitSize(9) == 8 && fitSize(7) == 6,
+                "a candidate with more hits than kMaxFitHits is fitted with kMaxFitHits of them");
+  static_assert(fitList(10) == 0 && fitList(8) == 1 && fitList(6) == 2 && fitList(5) == kNumFitSizes - 1);
 
   // The hits of the fit of one track candidate, inside out.
   struct FitInput {

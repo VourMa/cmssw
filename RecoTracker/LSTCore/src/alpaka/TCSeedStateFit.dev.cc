@@ -157,13 +157,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
     auto counters = cms::alpakatools::make_device_view(queue, *scratch.counters);
     alpaka::memset(queue, counters, 0);
     prepareFits(queue, input, otHits, candidates, nTCs, scratch);
-    fitCandidates<14>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<12>(queue, input.hits(), nTCs, scratch);
     fitCandidates<10>(queue, input.hits(), nTCs, scratch);
     fitCandidates<8>(queue, input.hits(), nTCs, scratch);
     fitCandidates<6>(queue, input.hits(), nTCs, scratch);
     fitCandidates<5>(queue, input.hits(), nTCs, scratch);
-    static_assert(kNumFitSizes == 6 && kMaxFitHits == 14 && kMinFitHits == 5,
+    static_assert(kNumFitSizes == 4 && kMaxFitHits == 10 && kMinFitHits == 5,
                   "one fitCandidates call and one compilation unit per fit size");
     fillSeedStates(queue, input.hits(), candidates, nTCs, seedStates, scratch);
   }
