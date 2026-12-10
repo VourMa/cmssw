@@ -426,10 +426,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states);
     fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states);
     fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<12>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<14>(queue, nTracks, inputs, bField, lists, counters, states);
-    static_assert(::lstInputDevice::kNumFitSizes == 6 && ::lstInputDevice::kMinFitHits == 4 &&
-                      ::lstInputDevice::kMaxFitHits == 14,
+    static_assert(::lstInputDevice::kNumFitSizes == 4 && ::lstInputDevice::kMinFitHits == 4 &&
+                      ::lstInputDevice::kMaxFitHits == 10,
                   "one fitTracks call and one compilation unit per fit size");
   }
 

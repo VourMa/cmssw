@@ -78,6 +78,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
     return true;
   }
   static_assert(fitSizesAreFixedPoints(), "nFitHits maps each fit size, and the hit count above it, to the fit size");
+  static_assert(nFitHits(kMaxFitHits + 1) == kMaxFitHits && nFitHits(kMaxTrackHits) == kMaxFitHits,
+                "a track with more hits than kMaxFitHits is fitted with kMaxFitHits of them");
 
   // The positions in a track of nHits hits of its nFit fitted hits, inside out, as the pixel-track fit takes them
   // (RecoTracker/PixelSeeding/plugins/alpaka/BrokenLineFit.h): a uniform stride of max(1, nHits / nFit) rounded to the
