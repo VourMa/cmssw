@@ -53,8 +53,9 @@ namespace {
         : tracker_(tracker), topology_(topology) {}
 
     lst::SeedHitOrderKey orderKey(TrackingRecHit const* hit) const {
-      auto const* surface = hit->surface();
-      return {hit->det()->subDetector(), surface->rSpan().first, std::abs(surface->zSpan().first)};
+      auto const* det = hit->det();
+      const GlobalPoint origin(0, 0, 0);
+      return {det->subDetector(), topology_.layer(hit->geographicalId()), std::abs(det->surface().localZ(origin))};
     }
     bool sharesInput(TrackingRecHit const* taken, TrackingRecHit const* other) const {
       return taken->sharesInput(other, TrackingRecHit::all);
@@ -62,13 +63,10 @@ namespace {
     bool inPixelSubdetector(TrackingRecHit const* hit) const {
       return hit->geographicalId().subdetId() <= PixelSubdetector::PixelEndcap;
     }
-    bool isPSPixelSensor(TrackingRecHit const* hit) const {
-      return tracker_.getDetectorType(hit->geographicalId()) == TrackerGeometry::ModuleType::Ph2PSP;
-    }
     bool isPSStripSensor(TrackingRecHit const* hit) const {
       return tracker_.getDetectorType(hit->geographicalId()) == TrackerGeometry::ModuleType::Ph2PSS;
     }
-    unsigned int layer(TrackingRecHit const* hit) const { return topology_.layer(hit->geographicalId()); }
+    uint32_t stack(TrackingRecHit const* hit) const { return topology_.stack(hit->geographicalId()); }
 
   private:
     TrackerGeometry const& tracker_;
@@ -89,6 +87,12 @@ namespace {
       row.covLine[k] = states.covLine()[i][k];
     row.charge = states.charge()[i];
     return row;
+  }
+
+  // The circle-line covariance of row i if the fit that wrote the product ran with the fit corrections, else null:
+  // without them the covariance has no cross block.
+  float const* crossBlock(lst::SeedStateConst const& states, uint32_t i) {
+    return states.fitCorrections() != 0 ? states.covCircleLine()[i].data() : nullptr;
   }
 
 }  // namespace
@@ -555,7 +559,8 @@ void LSTOutputConverter::produceSeedsFromStates(edm::Event& iEvent, const edm::E
                                         hits.first(choice.nHits),
                                         magneticField,
                                         propagator,
-                                        /*attachIfStepFails=*/true);
+                                        /*attachIfStepFails=*/true,
+                                        crossBlock(states, seedIndex));
     if (result.status != lst::BLFSeedStatus::kOk && result.status != lst::BLFSeedStatus::kAttachedAfterFailedStep)
       throw edm::Exception(edm::errors::LogicError)
           << "LSTOutputConverter: no seed for the " << (choice.itOnly ? "inner-tracker-only " : "")
@@ -608,7 +613,8 @@ void LSTOutputConverter::produceSeedsFromStates(edm::Event& iEvent, const edm::E
                                         seedHits,
                                         magneticField,
                                         propagator,
-                                        /*attachIfStepFails=*/false);
+                                        /*attachIfStepFails=*/false,
+                                        crossBlock(tcState, i));
     LogDebug("LSTOutputConverter") << "track candidate " << i << " type " << static_cast<int>(type) << ": seed status "
                                    << static_cast<int>(result.status) << ", " << seedHits.size() << " hits"
                                    << (list.stateHitMoved ? ", the state's hit moved last" : "");

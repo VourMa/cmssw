@@ -28,7 +28,9 @@ hltInitialStepTrajectorySeedsLST = cms.EDProducer('LSTOutputConverter',
     )
 )
 
-# Under these menus hltLST makes no track-candidate seed states and hltInputLST makes the pixel seeds makeSeed reads.
+# Under these menus hltLST makes no track-candidate seed states and hltInputLST makes the pixel seeds makeSeed reads:
+# with trackingLST the device input, and under phase2CAVectorHits and ngtScouting the host input.
 from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
 from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
-(trackingLST | ngtScouting).toModify(hltInitialStepTrajectorySeedsLST, seedsFromStates = False)
+from Configuration.ProcessModifiers.phase2CAVectorHits_cff import phase2CAVectorHits
+(trackingLST | ngtScouting | phase2CAVectorHits).toModify(hltInitialStepTrajectorySeedsLST, seedsFromStates = False)

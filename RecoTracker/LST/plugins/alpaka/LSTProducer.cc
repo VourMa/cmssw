@@ -22,12 +22,19 @@
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/global/EDProducer.h"
 #include "HeterogeneousCore/AlpakaInterface/interface/config.h"
 
+#include "MagneticField/Engine/interface/MagneticField.h"
+#include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 #include "RecoLocalTracker/Phase2TrackerRecHits/interface/alpaka/Phase2OTModuleParamsCollection.h"
 #include "RecoLocalTracker/Records/interface/TkPhase2OTCPERecord.h"
 #include "RecoTracker/LSTCore/interface/OTHitCovariance.h"
+#include "RecoTracker/LSTCore/interface/SeedStateFitTypes.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TCSeedStatesDeviceCollection.h"
 #include "RecoTracker/LSTCore/interface/alpaka/TrackCandidatesDeviceCollection.h"
 
+#include "RecoTracker/PixelTrackFitting/interface/alpaka/BLBFieldMapDevice.h"
+#include "RecoTracker/PixelTrackFitting/interface/alpaka/BLMaterialMapDevice.h"
+#include "RecoTracker/Record/interface/BLBFieldMapRecord.h"
+#include "RecoTracker/Record/interface/BLMaterialMapRecord.h"
 #include "RecoTracker/Record/interface/TrackerRecoGeometryRecord.h"
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE {
@@ -43,6 +50,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           nopLSDupClean_(config.getParameter<bool>("nopLSDupClean")),
           tcpLSTriplets_(config.getParameter<bool>("tcpLSTriplets")),
           produceTCSeedStates_(config.getParameter<bool>("produceTCSeedStates")),
+          useFitCorrections_(produceTCSeedStates_ && config.getParameter<bool>("useFitCorrections")),
+          fitAllSizesInOneLaunch_(produceTCSeedStates_ && config.getParameter<bool>("fitAllSizesInOneLaunch")),
           lstInputToken_{consumes(config.getParameter<edm::InputTag>("lstInput"))},
           otRecHitsSoAToken_(produceTCSeedStates_ ? device::EDGetToken<reco::Phase2OTRecHitsSoACollection>{consumes(
                                                         config.getParameter<edm::InputTag>("otRecHitsSoA"))}
@@ -51,6 +60,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           otModulesToken_(produceTCSeedStates_
                               ? OTModulesToken{esConsumes(config.getParameter<edm::ESInputTag>("otModuleParams"))}
                               : OTModulesToken{}),
+          magneticFieldToken_(useFitCorrections_
+                                  ? edm::ESGetToken<MagneticField, IdealMagneticFieldRecord>{esConsumes()}
+                                  : edm::ESGetToken<MagneticField, IdealMagneticFieldRecord>{}),
+          materialMapToken_(useFitCorrections_ ? MaterialMapToken{esConsumes()} : MaterialMapToken{}),
+          bFieldMapToken_(useFitCorrections_ ? BFieldMapToken{esConsumes()} : BFieldMapToken{}),
           lstOutputToken_{produces()},
           tcSeedStatesToken_(produceTCSeedStates_ ? device::EDPutToken<lst::TCSeedStatesDeviceCollection>{produces()}
                                                   : device::EDPutToken<lst::TCSeedStatesDeviceCollection>{}) {}
@@ -77,6 +91,17 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
             ::lst::OTHitCovarianceInputs{otRecHits, iSetup.getData(otModulesToken_).const_view()});
       }
 
+      // The device copies of the two maps, const ES products. bFieldOrigin is the field to which the field map is
+      // normalized: the field of the fit, which the LST input carries and which hltInputLST takes from the same
+      // magnetic field as here.
+      std::optional<::lst::FitCorrectionMaps> fitCorrectionMaps;
+      if (useFitCorrections_) {
+        const auto bField = static_cast<float>(1. / iSetup.getData(magneticFieldToken_).inverseBzAtOriginInGeV());
+        fitCorrectionMaps.emplace(::lst::FitCorrectionMaps{iSetup.getData(materialMapToken_).data(),
+                                                           iSetup.getData(bFieldMapToken_).data(),
+                                                           static_cast<double>(bField)});
+      }
+
       lst.run(iEvent.queue(),
               verbose_,
               ptCut_,
@@ -85,7 +110,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               &lstInputDC,
               nopLSDupClean_,
               tcpLSTriplets_,
-              tcSeedStateOTHits ? &*tcSeedStateOTHits : nullptr);
+              tcSeedStateOTHits ? &*tcSeedStateOTHits : nullptr,
+              fitCorrectionMaps ? &*fitCorrectionMaps : nullptr,
+              fitAllSizesInOneLaunch_);
 
       // Output
       auto lstTrackCandidates = lst.getTrackCandidates();
@@ -122,11 +149,23 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "the OT module table of Phase2OTModuleParamsESProducerAlpaka, the one otRecHitsSoA was made with: the "
               "local variances and frame of each OT module, by the rechits' moduleIndex; read only with "
               "produceTCSeedStates");
+      desc.add<bool>("useFitCorrections", false)
+          ->setComment(
+              "fit the seed states of the track candidates with the corrections of the BrokenLine fit of the "
+              "pixel-track CA (material map, (Bz, Br) field map, energy loss), which needs the two map ES products; "
+              "must equal the setting of the producer of lstInput; read only with produceTCSeedStates");
+      desc.add<bool>("fitAllSizesInOneLaunch", false)
+          ->setComment(
+              "fit the seed states of the track candidates of all fit sizes in one kernel launch instead of one launch "
+              "per size: each per-size launch fills only a small part of a GPU and the launches run one after the "
+              "other, so their latencies add; the states are the same; read only with produceTCSeedStates");
       descriptions.addWithDefaultLabel(desc);
     }
 
   private:
     using OTModulesToken = device::ESGetToken<Phase2OTModuleParamsCollection, TkPhase2OTCPERecord>;
+    using MaterialMapToken = device::ESGetToken<BLMaterialMapDevice, BLMaterialMapRecord>;
+    using BFieldMapToken = device::ESGetToken<BLBFieldMapDevice, BLBFieldMapRecord>;
 
     const bool verbose_;
     const double ptCut_;
@@ -135,10 +174,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const bool nopLSDupClean_;
     const bool tcpLSTriplets_;
     const bool produceTCSeedStates_;
+    const bool useFitCorrections_;
+    const bool fitAllSizesInOneLaunch_;
     const device::EDGetToken<lst::LSTInputDeviceCollection> lstInputToken_;
     const device::EDGetToken<reco::Phase2OTRecHitsSoACollection> otRecHitsSoAToken_;
     const device::ESGetToken<lst::LSTESData<Device>, TrackerRecoGeometryRecord> lstESToken_;
     const OTModulesToken otModulesToken_;
+    const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> magneticFieldToken_;
+    const MaterialMapToken materialMapToken_;
+    const BFieldMapToken bFieldMapToken_;
     const device::EDPutToken<lst::TrackCandidatesBaseDeviceCollection> lstOutputToken_;
     const device::EDPutToken<lst::TCSeedStatesDeviceCollection> tcSeedStatesToken_;
   };

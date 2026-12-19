@@ -13,26 +13,27 @@
 #include "RecoTracker/LSTCore/interface/SeedStateSoA.h"
 
 // The hit lists of the seeds that LSTOutputConverter builds from the stored Broken Line Fit states: the lists its
-// makeSeed mode builds, with its hit order applied by a stable sort (hits that compare equal keep their order), then
-// the hit the state sits on put last, where a seed's state must be.
+// makeSeed mode builds, in the order of its sort and, for a T5 or a T4, without the leading hits its helix skips; then
+// the hit the state sits on is put last, where a seed's state must be. The sort here is stable: hits that compare
+// equal (in one layer, on sensor planes equally far from the origin) keep their collection order, which the makeSeed
+// sort leaves unspecified.
 //
 // A hit is a handle of type Hit (TrackingRecHit const* in the converter), read through an accessor with
-//   lst::SeedHitOrderKey orderKey(Hit) const;          the subdetector and the spans of the hit's surface
+//   lst::SeedHitOrderKey orderKey(Hit) const;          the subdetector, the layer and |localZ| of the origin
 //   bool sharesInput(Hit taken, Hit other) const;      taken->sharesInput(other, TrackingRecHit::all)
 //   bool inPixelSubdetector(Hit) const;                geographicalId().subdetId() <= PixelSubdetector::PixelEndcap
-//   bool isPSPixelSensor(Hit) const;                   the module type is TrackerGeometry::ModuleType::Ph2PSP
 //   bool isPSStripSensor(Hit) const;                   the module type is TrackerGeometry::ModuleType::Ph2PSS
-//   unsigned int layer(Hit) const;                     TrackerTopology::layer
+//   uint32_t stack(Hit) const;                         TrackerTopology::stack
 namespace lst {
 
   struct SeedHitOrderKey {
     GeomDetEnumerators::SubDetector subDetector;  // det()->subDetector()
-    float rMin;                                   // surface()->rSpan().first
-    float absZMin;                                // std::abs(surface()->zSpan().first)
+    unsigned int layer;                           // TrackerTopology::layer
+    float absLocalZ;                              // std::abs(det()->surface().localZ(GlobalPoint(0, 0, 0)))
   };
 
-  // The order of the seed hits: the inner tracker first, then by subdetector, then by the surface's rSpan().first in
-  // the barrel or |zSpan().first| in the endcaps.
+  // The order of the seed hits: the inner tracker first, then by subdetector, by layer, and within a layer by the
+  // distance of the sensor plane from the origin along its normal, the order in which the planes are crossed.
   inline bool seedHitOrder(SeedHitOrderKey const& a, SeedHitOrderKey const& b) {
     if (GeomDetEnumerators::isInnerTracker(a.subDetector) && GeomDetEnumerators::isOuterTracker(b.subDetector))
       return true;
@@ -40,9 +41,9 @@ namespace lst {
       return false;
     if (a.subDetector != b.subDetector)
       return a.subDetector < b.subDetector;
-    if (GeomDetEnumerators::isBarrel(a.subDetector))
-      return a.rMin < b.rMin;
-    return a.absZMin < b.absZMin;
+    if (a.layer != b.layer)
+      return a.layer < b.layer;
+    return a.absLocalZ < b.absLocalZ;
   }
 
   // An OT slot hit of a track candidate and its LSTOTHits index.
@@ -101,26 +102,19 @@ namespace lst {
     });
   }
 
-  // The subset of a sorted T5 or T4 list that the makeSeed mode fits: a T5 skips its leading hits until two kept hits
-  // are on PS pixel sensors; a T4 drops the PS strip-sensor hits on the layer of its first hit. Other types: all hits.
+  // The subset of a sorted T5 or T4 list that the makeSeed mode fits: its helix starts from the first two hits that
+  // are not on a PS strip sensor and not both on one module (stack), so the hits ahead of the second of them that
+  // fail this are skipped; all later hits are kept. Other types: all hits.
   template <typename Hit, typename Access>
   void selectT5T4SeedHits(LSTObjType type, Access const& access, std::vector<SeedHitEntry<Hit>>& entries) {
     if (type != LSTObjType::T5 && type != LSTObjType::T4)
       return;
     std::size_t nKept = 0;
-    unsigned int firstLayer = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
       Hit const hit = entries[i].hit;
-      if (type == LSTObjType::T5) {
-        if (!access.isPSPixelSensor(hit) && nKept < 2)
-          continue;
-      } else {
-        const unsigned int layer = access.layer(hit);
-        if (nKept == 0)
-          firstLayer = layer;
-        else if (access.isPSStripSensor(hit) && layer == firstLayer)
-          continue;
-      }
+      if (nKept < 2 &&
+          (access.isPSStripSensor(hit) || (nKept == 1 && access.stack(hit) == access.stack(entries[0].hit))))
+        continue;
       entries[nKept++] = entries[i];
     }
     entries.resize(nKept);

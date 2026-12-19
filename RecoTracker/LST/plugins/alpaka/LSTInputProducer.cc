@@ -167,7 +167,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           py = mom.y();
           pz = mom.z();
           lst::pixelSegmentImpactParameters(
-              pos.x(), pos.y(), pos.z(), mom.x(), mom.y(), mom.z(), mom.perp(), bsPos.x(), bsPos.y(), bsPos.z(), dxy, dz);
+              pos.x(), pos.y(), pos.z(), px, py, pz, mom.perp(), bsPos.x(), bsPos.y(), bsPos.z(), dxy, dz);
 
           // ptErr and etaErr as reco::TrackBase::ptError() and etaError()
           PerigeeTrajectoryError periErr = PerigeeConversions::ftsToPerigeeError(fts);

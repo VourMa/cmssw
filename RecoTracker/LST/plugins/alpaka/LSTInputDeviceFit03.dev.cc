@@ -10,9 +10,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                              float bField,
                              uint32_t const* lists,
                              Counters* counters,
-                             FittedState* itStates) {
+                             FittedState* itStates,
+                             bool fitCorrections,
+                             ::lst::FitCorrectionMaps const& maps) {
     launchFits<::lstInputDevice::kITFitHits, true>(
-        queue, nTracks, inputs, bField, ::lstInputDevice::kITFitList, lists, counters, itStates);
+        queue, nTracks, inputs, bField, ::lstInputDevice::kITFitList, lists, counters, itStates, fitCorrections, maps);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice

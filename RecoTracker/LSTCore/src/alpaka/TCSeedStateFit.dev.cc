@@ -64,11 +64,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                                     uint32_t nTCs,
                                     ::lst::TCSeedStatesView seedStates,
                                     ::lst::FittedState const* states,
-                                    Counters const* counters) const {
+                                    Counters const* counters,
+                                    bool fitCorrections) const {
         auto state = seedStates.state();
         auto extra = seedStates.extra();
         if (cms::alpakatools::once_per_grid(acc)) {
           state.B() = hits.B();
+          state.fitCorrections() = fitCorrections ? 1 : 0;
           extra.nTCs() = nTCs;
           extra.nNotFittedPLS() = counters->nNotFittedPLS;
           extra.nTooFewHits() = counters->nTooFewHits;
@@ -93,6 +95,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
             state.covCircle()[candidate][k] = row.covCircle[k];
           for (int k = 0; k < 3; ++k)
             state.covLine()[candidate][k] = row.covLine[k];
+          for (int k = 0; k < 6; ++k)
+            state.covCircleLine()[candidate][k] = fitted.covCircleLine[k];
           out.charge() = row.charge;
           out.nFit() = fitted.nFit;
           out.refFallback() = fitted.refFallback;
@@ -132,7 +136,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                       ::lst::TrackCandidatesBaseConst candidates,
                       uint32_t nTCs,
                       ::lst::TCSeedStatesView seedStates,
-                      Scratch const& scratch) {
+                      Scratch const& scratch,
+                      bool fitCorrections) {
     constexpr uint32_t kThreads = 256;
     // at least one block, for the per-event scalars
     alpaka::exec<Acc1D>(
@@ -144,7 +149,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
         nTCs,
         seedStates,
         scratch.states,
-        scratch.counters);
+        scratch.counters,
+        fitCorrections);
   }
 
   void fitSeedStates(Queue& queue,
@@ -153,17 +159,27 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                      ::lst::TrackCandidatesBaseConst candidates,
                      uint32_t nTCs,
                      ::lst::TCSeedStatesView seedStates,
-                     Scratch const& scratch) {
+                     Scratch const& scratch,
+                     bool fitCorrections,
+                     ::lst::FitCorrectionMaps const& maps,
+                     bool fitAllSizesInOneLaunch) {
     auto counters = cms::alpakatools::make_device_view(queue, *scratch.counters);
     alpaka::memset(queue, counters, 0);
     prepareFits(queue, input, otHits, candidates, nTCs, scratch);
-    fitCandidates<10>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<8>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<6>(queue, input.hits(), nTCs, scratch);
-    fitCandidates<5>(queue, input.hits(), nTCs, scratch);
+    if (fitAllSizesInOneLaunch) {
+      if (fitCorrections)
+        fitCandidatesOfAllSizes<true>(queue, input.hits(), nTCs, scratch, maps);
+      else
+        fitCandidatesOfAllSizes<false>(queue, input.hits(), nTCs, scratch, maps);
+    } else {
+      fitCandidates<10>(queue, input.hits(), nTCs, scratch, fitCorrections, maps);
+      fitCandidates<8>(queue, input.hits(), nTCs, scratch, fitCorrections, maps);
+      fitCandidates<6>(queue, input.hits(), nTCs, scratch, fitCorrections, maps);
+      fitCandidates<5>(queue, input.hits(), nTCs, scratch, fitCorrections, maps);
+    }
     static_assert(kNumFitSizes == 4 && kMaxFitHits == 10 && kMinFitHits == 5,
                   "one fitCandidates call and one compilation unit per fit size");
-    fillSeedStates(queue, input.hits(), candidates, nTCs, seedStates, scratch);
+    fillSeedStates(queue, input.hits(), candidates, nTCs, seedStates, scratch, fitCorrections);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState

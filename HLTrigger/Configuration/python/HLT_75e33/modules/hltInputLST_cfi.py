@@ -13,6 +13,8 @@ hltInputLST = cms.EDProducer('LSTInputDeviceProducer@alpaka',
     beamSpot = cms.InputTag('hltOnlineBeamSpot'),
     produceSeeds = cms.bool(False),
     propagator = cms.ESInputTag('', 'AnyDirectionAnalyticalPropagator'),
+    useFitCorrections = cms.bool(False),
+    fitAllSizesInOneLaunch = cms.bool(False),
     alpaka = cms.untracked.PSet(
         backend = cms.untracked.string('')
     )
@@ -20,13 +22,12 @@ hltInputLST = cms.EDProducer('LSTInputDeviceProducer@alpaka',
 
 # With trackingLST, the converters in makeSeed mode read the pixel seeds of hltInputLST.
 from Configuration.ProcessModifiers.trackingLST_cff import trackingLST
-from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
-(trackingLST | ngtScouting).toModify(hltInputLST, produceSeeds = True)
+trackingLST.toModify(hltInputLST, produceSeeds = True)
 
 # Host LST input, built from the pixel seeds made of the pixel tracks and the legacy OT rechits. It replaces
-# hltInputLST where the device input cannot run: under ngtScouting the pixel tracks come from the vector-hit CA,
-# which does not produce the CA OT hits the device input reads. The replacement is made in the initial-step
-# sequence, after the serial clone of the device input is defined.
+# hltInputLST where the device input cannot run: under phase2CAVectorHits and under ngtScouting the pixel tracks come
+# from the vector-hit CA, which does not produce the CA OT hits the device input reads, and whose OT hits are vector
+# hits. The replacement is made in the initial-step sequence, after the serial clone of the device input is defined.
 _hltInputLSTHost = cms.EDProducer('LSTInputProducer@alpaka',
     ptCut = cms.double(0.8),
     phase2OTRecHits = cms.InputTag('hltSiPhase2RecHits'),

@@ -107,7 +107,7 @@ namespace lst {
       float eta = p3LH.eta();
       float ptErr = see_ptErr[iSeed];
 
-      if ((ptIn > ptCut - 2 * ptErr)) {
+      if (pixelSegmentPassesPtCut(ptIn, ptErr, ptCut)) {
         ROOT::Math::XYZVector r3LH(see_stateTrajGlbX[iSeed], see_stateTrajGlbY[iSeed], see_stateTrajGlbZ[iSeed]);
         ROOT::Math::XYZVector p3PCA(see_px[iSeed], see_py[iSeed], see_pz[iSeed]);
         ROOT::Math::XYZVector r3PCA(calculateR3FromPCA(p3PCA, see_dxy[iSeed], see_dz[iSeed]));
@@ -224,6 +224,16 @@ namespace lst {
 
     // the OT part of hitIdxs is the identity (hitOrigIdx); only the pLS section is stored
     std::copy_n(hitIdxs.data() + nHitsOT, nHitsIT, lstInputHC.view().hitsIT().idxs().data());
+
+    // The field and the fitted positions and covariances of the pLS hits are read only by the seed-state fit of the
+    // track candidates, which needs the LST input made on the device. They are set to zero here, not filled: the
+    // inputs of prepareInput hold neither the field nor the hit positions and covariances that the fit takes.
+    hits.B() = 0.f;
+    auto hitsIT = lstInputHC.view().hitsIT();
+    std::fill_n(hitsIT.xs().data(), nHitsIT, 0.f);
+    std::fill_n(hitsIT.ys().data(), nHitsIT, 0.f);
+    std::fill_n(hitsIT.zs().data(), nHitsIT, 0.f);
+    std::fill_n(hitsIT.cov().data(), nHitsIT, ArrayFx6{});
 
     auto pixelSeeds = lstInputHC.view().pixelSeeds();
     std::copy_n(firstHit_vec.data(), nPixelSeeds, pixelSeeds.firstHit().data());

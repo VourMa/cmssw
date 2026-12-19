@@ -323,6 +323,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
         view.covCircle()[row][k] = fitted.covCircle[k];
       for (int k = 0; k < 3; ++k)
         view.covLine()[row][k] = fitted.covLine[k];
+      for (int k = 0; k < 6; ++k)
+        view.covCircleLine()[row][k] = state.covCircleLine[k];
       out.charge() = fitted.charge;
       out.nFit() = state.nFit;
       out.refFallback() = state.refFallback;
@@ -339,13 +341,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                                     PixelSegmentCandidate const* candidates,
                                     uint32_t nTracks,
                                     uint32_t const* seedIndex,
-                                    Counters const* counters) const {
+                                    Counters const* counters,
+                                    bool fitCorrections) const {
         auto state = seedStates.state();
         auto itState = seedStates.itState();
         auto extra = seedStates.extra();
         if (once_per_grid(acc)) {
           state.B() = bField;
           itState.B() = bField;
+          state.fitCorrections() = fitCorrections ? 1 : 0;
+          itState.fitCorrections() = fitCorrections ? 1 : 0;
           extra.nTracks() = nTracks;
           extra.nNotFitted() = counters->nNotFitted;
           extra.nNonFinite() = counters->nNonFinite;
@@ -420,12 +425,22 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                     uint32_t const* lists,
                     Counters* counters,
                     FittedState* states,
-                    FittedState* itStates) {
-    fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates);
-    fitTracks<4>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states);
-    fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states);
+                    FittedState* itStates,
+                    bool fitCorrections,
+                    ::lst::FitCorrectionMaps const& maps,
+                    bool fitAllSizesInOneLaunch) {
+    if (fitAllSizesInOneLaunch) {
+      if (fitCorrections)
+        fitTracksOfAllSizes<true>(queue, nTracks, inputs, bField, lists, counters, states, itStates, maps);
+      else
+        fitTracksOfAllSizes<false>(queue, nTracks, inputs, bField, lists, counters, states, itStates, maps);
+      return;
+    }
+    fitInnerTrackerTracks(queue, nTracks, inputs, bField, lists, counters, itStates, fitCorrections, maps);
+    fitTracks<4>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps);
+    fitTracks<6>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps);
+    fitTracks<8>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps);
+    fitTracks<10>(queue, nTracks, inputs, bField, lists, counters, states, fitCorrections, maps);
     static_assert(::lstInputDevice::kNumFitSizes == 4 && ::lstInputDevice::kMinFitHits == 4 &&
                       ::lstInputDevice::kMaxFitHits == 10,
                   "one fitTracks call and one compilation unit per fit size");
@@ -515,7 +530,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                       PixelSegmentCandidate const* candidates,
                       uint32_t nTracks,
                       uint32_t const* seedIndex,
-                      Counters const* counters) {
+                      Counters const* counters,
+                      bool fitCorrections) {
     constexpr uint32_t kThreads = 256;
     // at least one block, for the per-event scalars
     alpaka::exec<Acc1D>(queue,
@@ -528,7 +544,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                         candidates,
                         nTracks,
                         seedIndex,
-                        counters);
+                        counters,
+                        fitCorrections);
   }
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice

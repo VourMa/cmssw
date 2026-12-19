@@ -71,6 +71,37 @@ namespace lst {
         covariance[row][col] = covariance[col][row];
   }
 
+  // The curvilinear covariance J C J^T of a state with the covariance of the circle parameters with the line
+  // parameters, as the fits with the fit corrections store it: blfToCurvilinearCovariance (the block-diagonal part of
+  // C, so the diagonal blocks are computed by the same code), plus the contribution of the cross block. covCircleLine
+  // is (pc, pz, xc, xz, kc, kz): the covariances of (phi_e, x_T, kappa) with (cot, z_e), row by row. With a cross
+  // block of zeros the result is the one of blfToCurvilinearCovariance.
+  template <typename CircleCovariance, typename LineCovariance, typename CircleLineCovariance>
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE constexpr void blfToCurvilinearCovarianceWithCircleLine(
+      double kappa,
+      double cotTheta,
+      float bField,
+      CircleCovariance const& covCircle,
+      LineCovariance const& covLine,
+      CircleLineCovariance const& covCircleLine,
+      double covariance[5][5]) {
+    blfToCurvilinearCovariance(kappa, cotTheta, bField, covCircle, covLine, covariance);
+    double jacobian[5][5];
+    blfToCurvilinearJacobian(kappa, cotTheta, bField, jacobian);
+    // C(circle i, line j) = covCircleLine[2 i + j]; the line parameters are columns 3 and 4 of J
+    for (int row = 0; row < 5; ++row)
+      for (int col = row; col < 5; ++col) {
+        double cross = 0.;
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 2; ++j)
+            cross += (jacobian[row][i] * jacobian[col][3 + j] + jacobian[row][3 + j] * jacobian[col][i]) *
+                     static_cast<double>(covCircleLine[2 * i + j]);
+        covariance[row][col] += cross;
+        if (col != row)
+          covariance[col][row] = covariance[row][col];
+      }
+  }
+
 }  // namespace lst
 
 #endif  // RecoTracker_LST_interface_BLFCurvilinearJacobian_h

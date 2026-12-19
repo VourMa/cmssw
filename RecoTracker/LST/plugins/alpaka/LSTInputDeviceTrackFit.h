@@ -82,8 +82,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                 "a track with more hits than kMaxFitHits is fitted with kMaxFitHits of them");
 
   // The positions in a track of nHits hits of its nFit fitted hits, inside out, as the pixel-track fit takes them
-  // (RecoTracker/PixelSeeding/plugins/alpaka/BrokenLineFit.h): a uniform stride of max(1, nHits / nFit) rounded to the
-  // nearest hit, from the first hit, and the last hit forced as the last node.
+  // (RecoTracker/PixelSeeding/plugins/alpaka/BrokenLineFitKernels.h, as of cms-sw/cmssw#52511): a uniform stride of
+  // max(1, nHits / nFit) rounded to the nearest hit, from the first hit, and the last hit forced as the last node.
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE void fitHitPositions(uint32_t nHits, uint32_t nFit, uint32_t* positions) {
     const float ratio = float(nHits) / float(nFit);
     const float increment = ratio > 1.f ? ratio : 1.f;
@@ -188,7 +188,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
       deltaPhi -= 2.f * std::numbers::pi_v<float>;
     else if (deltaPhi <= -std::numbers::pi_v<float>)
       deltaPhi += 2.f * std::numbers::pi_v<float>;
-    const auto pixelType = ::lst::pixelSegmentType(ptIn, pca.ptErr, deltaPhi, settings.ptCut);
+    const auto pixelType = ::lst::pixelSegmentPassesPtCut(ptIn, pca.ptErr, settings.ptCut)
+                               ? ::lst::pixelSegmentType(ptIn, pca.ptErr, deltaPhi, settings.ptCut)
+                               : ::lst::PixelType::kInvalid;
     candidate.pixelType = pixelType;
     if (pixelType == ::lst::PixelType::kInvalid)
       return;

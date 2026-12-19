@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 
 #include "RecoTracker/LSTCore/interface/Common.h"
 
@@ -19,13 +18,18 @@ namespace lst {
     float dxy, dz;
   };
 
-  // pixel type of a seed with pT ptIn on its last hit; kInvalid: not a pLS
+  // the pT gate a seed with pT ptIn on its last hit passes before it is given a pixel type
+  ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE bool pixelSegmentPassesPtCut(float ptIn, float ptErr, float ptCut) {
+    return ptIn > ptCut - 2 * ptErr;
+  }
+
+  // pixel type of a seed with pT ptIn on its last hit that passed pixelSegmentPassesPtCut; kInvalid: not a pLS
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE PixelType pixelSegmentType(float ptIn, float ptErr, float deltaPhi, float ptCut) {
-    if (!(ptIn > ptCut - 2 * ptErr))
-      return PixelType::kInvalid;
     if (ptIn >= 2.0f)
       return PixelType::kHighPt;
-    return deltaPhi >= 0 ? PixelType::kLowPtPosCurv : PixelType::kLowPtNegCurv;
+    if (ptIn >= (ptCut - 2 * ptErr) and ptIn < 2.0f)
+      return deltaPhi >= 0 ? PixelType::kLowPtPosCurv : PixelType::kLowPtNegCurv;
+    return PixelType::kInvalid;
   }
 
   // the transverse and longitudinal impact parameters of the PCA (position, momentum, transverse momentum pt)
@@ -73,22 +77,15 @@ namespace lst {
     pcaY = dxy * px / pt - py / momentum * pz / momentum * dz;
   }
 
-  // the (eta, phi, dz) bin of the PCA that LST uses to pair pLS with outer-tracker segments, binned as the pixel maps
-  // (lstgeometry::etaBin, phiBin and zBin). pLSs up to one eta bin beyond the binning range use the edge bins, which hold
-  // the modules beyond the range; further out they are not connected (superbin -1).
+  // the (eta, phi, dz) bin of the PCA that LST uses to pair pLS with outer-tracker segments, binned as the pixel maps.
+  // pLSs up to one eta bin beyond the binning range use the edge bins, which hold the modules beyond the range; further
+  // out they are not connected (superbin -1).
   ALPAKA_FN_HOST_ACC ALPAKA_FN_INLINE int pixelSegmentSuperbin(float etaPCA, float phiPCA, float dz) {
     constexpr int nEta = lstgeometry::kNEta, nPhi = lstgeometry::kNPhi, nZ = lstgeometry::kNZ;
-    constexpr float etaMax = lstgeometry::kEtaMax, zMax = lstgeometry::kZMax;
-    int etabin = static_cast<int>(std::floor((etaPCA + etaMax) * (lstgeometry::kNEta / (2.f * etaMax))));
+    const int etabin = lstgeometry::etaBin(etaPCA);
     if (etabin < -1 || etabin > nEta)
       return -1;
-    int phibin = std::clamp(
-        static_cast<int>((phiPCA + std::numbers::pi_v<float>)*(lstgeometry::kNPhi / (2.f * std::numbers::pi_v<float>))),
-        0,
-        nPhi - 1);
-    int dzbin =
-        std::min(static_cast<int>((std::clamp(dz, -zMax, zMax) + zMax) / (2.f * zMax / lstgeometry::kNZ)), nZ - 1);
-    return nZ * nPhi * std::clamp(etabin, 0, nEta - 1) + nZ * phibin + dzbin;
+    return nZ * nPhi * std::clamp(etabin, 0, nEta - 1) + nZ * lstgeometry::phiBin(phiPCA) + lstgeometry::zBin(dz);
   }
 
   // the seed hit stored in pLS hit slot `slot` of `nSlots`: the first hits, and the last hit in the last slot

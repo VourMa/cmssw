@@ -61,7 +61,8 @@ namespace lst {
   // Broken Line Fit state at the outermost fitted node, for seeding. One row per object.
   // An unfit row has nFit = 0 and a NaN kappa, so that a consumer testing only std::isfinite also rejects it.
   // The transverse coordinate x_T is zero by construction at the state point and is not stored;
-  // the covariance is block-diagonal (a circle block and a line block).
+  // the covariance is a circle block and a line block, and their cross block covCircleLine (zero without the fit
+  // corrections).
   GENERATE_SOA_LAYOUT(SeedStateSoALayout,
                       SOA_COLUMN(LSTObjType, type),
                       SOA_COLUMN(uint8_t, status),
@@ -79,6 +80,9 @@ namespace lst {
                       SOA_COLUMN(lst::ArrayFx6, covCircle),
                       // Line covariance, upper triangle of (cotTheta, z): (cot-cot, cot-z, z-z).
                       SOA_COLUMN(lst::ArrayFx3, covLine),
+                      // Covariance of the circle parameters (phi, x_T, kappa) with the line parameters (cotTheta,
+                      // z): (phi-cot, phi-z, xT-cot, xT-z, kappa-cot, kappa-z). Zeros when fitCorrections is 0.
+                      SOA_COLUMN(lst::ArrayFx6, covCircleLine),
                       SOA_COLUMN(int8_t, charge),
                       // Number of hits the fit actually used, 0 if unfit.
                       SOA_COLUMN(uint8_t, nFit),
@@ -89,7 +93,11 @@ namespace lst {
                       // track-candidate row the seed index of its pixel seed, lst::kInvalidU32Idx for T5 and T4.
                       SOA_COLUMN(uint32_t, pixelSeedIndex),
                       SOA_COLUMN(uint32_t, stateHit),
-                      SOA_SCALAR(float, B))
+                      SOA_SCALAR(float, B),
+                      // 1 when the fit that wrote the rows ran with the fit corrections (material and field maps,
+                      // energy loss): kappa is then B q/pT at the state's point, after the energy loss and in the
+                      // local field, and covCircleLine is filled; 0 otherwise.
+                      SOA_SCALAR(uint8_t, fitCorrections))
 
   // Per pixel track quantities and per-event counters of the pixel-track product.
   GENERATE_SOA_LAYOUT(PixelSeedStateExtraSoALayout,

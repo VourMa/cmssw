@@ -105,22 +105,6 @@ _HLTInitialStepSequenceNGTScouting = cms.Sequence(
 from Configuration.ProcessModifiers.ngtScouting_cff import ngtScouting
 ngtScouting.toReplaceWith(HLTInitialStepSequence,_HLTInitialStepSequenceNGTScouting)
 
-# With trackingLST under ngtScouting, the pixel tracks come from the vector-hit CA, which does not produce the CA OT
-# hits the device LST input reads: LST takes its input from the host producer, which reads the pixel seeds made of
-# the pixel tracks (and no OT rechit SoA). Nothing reads the device-only products of the LST input there: the
-# track-candidate converter reads the OT hit and pixel seed references, which the host producer also makes, and
-# hltLST makes no seed states. The module is replaced here, after the serial clone above has set the parameters of
-# the device input.
-from ..modules.hltInputLST_cfi import _hltInputLSTHost
-(ngtScouting & trackingLST).toReplaceWith(hltInputLST, _hltInputLSTHost)
-(ngtScouting & trackingLST).toReplaceWith(HLTInitialStepSequence, cms.Sequence(
-    hltInitialStepSeeds
-    +hltInputLST
-    +hltLST
-    +hltInitialStepTrackCandidates
-    +hltInitialStepTracksT4T5TCLST
-))
-
 
 from ..modules.hltInitialStepTrackCandidatesMkFitFit_cfi import *
 _HLTInitialStepSequenceMkFitFit = cms.Sequence(
@@ -138,3 +122,23 @@ _HLTInitialStepSequenceMkFitFit = cms.Sequence(
 
 from Configuration.ProcessModifiers.trackingMkFitFit_cff import trackingMkFitFit
 trackingMkFitFit.toReplaceWith(HLTInitialStepSequence, _HLTInitialStepSequenceMkFitFit)
+
+
+# Under phase2CAVectorHits and under ngtScouting the pixel tracks come from the vector-hit CA, which does not produce
+# the CA OT hits the device LST input reads, and whose OT hits are vector hits: LST takes its input from the host
+# producer, which reads the pixel seeds made of the pixel tracks (hltInitialStepSeeds) and no OT rechit SoA. Nothing
+# reads the device-only products of the LST input there: hltLST makes no seed states, and the converters build their
+# seeds themselves (makeSeed) from the OT hit and pixel seed references, which the host producer also makes. The
+# modules are replaced here, after the serial clones above have set the parameters of the device input, and the
+# sequences are changed after every other modifier has chosen their content.
+from Configuration.ProcessModifiers.phase2CAVectorHits_cff import phase2CAVectorHits
+from ..modules.hltInputLST_cfi import _hltInputLSTHost
+hltInitialStepSeedsSerialSync = hltInitialStepSeeds.clone(
+    InputCollection = "hltPhase2PixelTracksSerialSync"
+)
+(phase2CAVectorHits | ngtScouting).toReplaceWith(hltInputLST, _hltInputLSTHost)
+(phase2CAVectorHits | ngtScouting).toReplaceWith(hltInputLSTSerialSync, makeSerialClone(_hltInputLSTHost))
+(phase2CAVectorHits | ngtScouting).toModify(HLTInitialStepSequence,
+    lambda s: s.replace(hltPhase2OtRecHitsSoA, hltInitialStepSeeds))
+(phase2CAVectorHits | ngtScouting).toModify(HLTInitialStepSequenceSerialSync,
+    lambda s: s.replace(hltPhase2OtRecHitsSoASerialSync, hltInitialStepSeedsSerialSync))

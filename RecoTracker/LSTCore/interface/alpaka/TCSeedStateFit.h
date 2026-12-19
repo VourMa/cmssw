@@ -77,14 +77,19 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
   };
 
   // The seed states of the first nTCs track candidates of `candidates` into `seedStates` (nTCs rows),
-  // with the hits of `input` and the covariances of its OT hits computed from `otHits`.
+  // with the hits of `input` and the covariances of its OT hits computed from `otHits`; with the fit corrections and
+  // the maps of `maps` if fitCorrections. fitAllSizesInOneLaunch: the fits of all sizes in one kernel launch
+  // (fitCandidatesOfAllSizes) instead of one launch per size (fitCandidates), with the same states and counters.
   void fitSeedStates(Queue& queue,
                      ::lst::LSTInputConstView input,
                      ::lst::OTHitCovarianceInputs const& otHits,
                      ::lst::TrackCandidatesBaseConst candidates,
                      uint32_t nTCs,
                      ::lst::TCSeedStatesView seedStates,
-                     Scratch const& scratch);
+                     Scratch const& scratch,
+                     bool fitCorrections = false,
+                     ::lst::FitCorrectionMaps const& maps = {},
+                     bool fitAllSizesInOneLaunch = false);
 
   // The steps of fitSeedStates.
   // Per track candidate: the hit selection, the hits of its fit and its entry in the list of its fit size, or for a
@@ -96,18 +101,38 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
                    uint32_t nTCs,
                    Scratch const& scratch);
 
-  // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections.
+  // The Broken Line Fit of the track candidates in the list of N hits, with the counters of its rejections; with the
+  // fit corrections and the maps of `maps` if fitCorrections (the fit kernel of each setting is chosen at run time).
   // One instantiation per compilation unit.
   template <uint32_t N>
-  void fitCandidates(Queue& queue, ::lst::HitsBaseConst hits, uint32_t nTCs, Scratch const& scratch);
+  void fitCandidates(Queue& queue,
+                     ::lst::HitsBaseConst hits,
+                     uint32_t nTCs,
+                     Scratch const& scratch,
+                     bool fitCorrections,
+                     ::lst::FitCorrectionMaps const& maps);
 
-  // The rows and the per-event scalars of the product.
+  // The fits of every list, all sizes in one kernel launch: each block of the kernel does the work of one block of the
+  // launch of fitCandidates<N> of its size, so that the states and counters are those of the per-size launches, while
+  // the fits of the different sizes run at the same time instead of one launch after the other (each per-size launch
+  // fills a small part of a GPU, and their latencies add). kCorrections: with the fit corrections and the maps of
+  // `maps`. One instantiation per compilation unit.
+  template <bool kCorrections>
+  void fitCandidatesOfAllSizes(Queue& queue,
+                               ::lst::HitsBaseConst hits,
+                               uint32_t nTCs,
+                               Scratch const& scratch,
+                               ::lst::FitCorrectionMaps const& maps);
+
+  // The rows and the per-event scalars of the product; the scalar fitCorrections is 1 when the fits ran with the fit
+  // corrections.
   void fillSeedStates(Queue& queue,
                       ::lst::HitsBaseConst hits,
                       ::lst::TrackCandidatesBaseConst candidates,
                       uint32_t nTCs,
                       ::lst::TCSeedStatesView seedStates,
-                      Scratch const& scratch);
+                      Scratch const& scratch,
+                      bool fitCorrections);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState
 

@@ -6,6 +6,15 @@
 
 #include <alpaka/alpaka.hpp>
 
+// the maps of the fit corrections (RecoTracker/PixelTrackFitting/interface/BLMaterialMap.h, BLBFieldMap.h), used here
+// by pointer only
+namespace blMaterialMap {
+  struct Map;
+}  // namespace blMaterialMap
+namespace blBFieldMap {
+  struct Map;
+}  // namespace blBFieldMap
+
 namespace lst {
 
   // Outcome of the Broken Line Fit and of its checks for one seed state.
@@ -20,6 +29,9 @@ namespace lst {
     kChargeMismatch,
     // A diagonal variance of the native covariance blocks is not positive.
     kNonPositiveVariance,
+    // The fit with the fit corrections failed: a stage of the fit could not be done, a pivot of a solve has no
+    // significant digit, or the state's covariance is not positive definite. The state is unfit.
+    kFitFailed,
   };
 
   // One stored Broken Line Fit state at the outermost fitted node.
@@ -41,10 +53,22 @@ namespace lst {
   // A fitted state as the seed-state product stores it.
   struct FittedState {
     ::lst::BLFStateRow row;
+    // the covariance of (phi, x_T, kappa) with (cotTheta, z), (pc, pz, xc, xz, kc, kz); zeros without the fit
+    // corrections
+    float covCircleLine[6];
     uint32_t stateHit;    // the encoded hit the state sits on: lst::encodeStateHitOT or lst::encodeStateHitPixel
     uint8_t status;       // lst::SeedStateStatus
     uint8_t nFit;         // fitted hits, 0 if unfit
     uint8_t refFallback;  // the reference node of the outer chord is the first fitted node
+  };
+
+  // What the fits with the fit corrections (material and field maps, energy loss) read besides the hits: the device
+  // copies of the material map and of the (Bz, Br) field map, and bFieldOrigin, the field [GeV/cm] to which the field
+  // map is normalized. Not read by the fits without the corrections.
+  struct FitCorrectionMaps {
+    const ::blMaterialMap::Map* rhoMap = nullptr;
+    const ::blBFieldMap::Map* bMap = nullptr;
+    double bFieldOrigin = 0.;
   };
 
   // The status of a stored state: every parameter and covariance element finite, else kNonFinite; sign(kappa) equal

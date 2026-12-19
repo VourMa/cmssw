@@ -2612,7 +2612,9 @@ std::unique_ptr<TrackCandidatesBaseDeviceCollection> LSTEvent::releaseTrackCandi
 }
 
 #ifndef LST_STANDALONE
-void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits) {
+void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits,
+                               ::lst::FitCorrectionMaps const* fitCorrectionMaps,
+                               bool fitAllSizesInOneLaunch) {
   // one row per track candidate, in track-candidate order
   const unsigned int nTCs = std::min<unsigned int>(getNumberOfTrackCandidates(), trackCandidatesBaseDC_->size());
   tcSeedStatesDC_.emplace(queue_, nTCs, nTCs);
@@ -2638,7 +2640,10 @@ void LSTEvent::fitTCSeedStates(::lst::OTHitCovarianceInputs const& otHits) {
                              trackCandidatesBaseDC_->const_view(),
                              nTCs,
                              tcSeedStatesDC_->view(),
-                             {inputs.data(), states.data(), lists.data(), counters.data()});
+                             {inputs.data(), states.data(), lists.data(), counters.data()},
+                             fitCorrectionMaps != nullptr,
+                             fitCorrectionMaps != nullptr ? *fitCorrectionMaps : ::lst::FitCorrectionMaps{},
+                             fitAllSizesInOneLaunch);
 }
 
 std::unique_ptr<TCSeedStatesDeviceCollection> LSTEvent::releaseTCSeedStatesDeviceCollection() {

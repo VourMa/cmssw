@@ -25,9 +25,10 @@ namespace lst {
                                   Plane const& plane,
                                   MagneticField const& magneticField,
                                   Propagator const& propagator,
-                                  bool attachIfStepFails) {
+                                  bool attachIfStepFails,
+                                  float const* covCircleLine) {
     if (propagator.propagationDirection() != anyDirection)
-      throw edm::Exception(edm::errors::LogicError)
+      throw edm::Exception(edm::errors::Configuration)
           << "blfStateOnPlane: the propagator must propagate in anyDirection, the state's point can lie on either side "
              "of the hit's surface";
     if (nFit == 0)
@@ -36,6 +37,7 @@ namespace lst {
       case SeedStateStatus::kOk:
         break;
       case SeedStateStatus::kNotFitted:  // not returned by checkState
+      case SeedStateStatus::kFitFailed:  // not returned by checkState
         return {BLFSeedStatus::kNotFitted, 0., {}};
       case SeedStateStatus::kNonFinite:
         return {BLFSeedStatus::kNonFinite, 0., {}};
@@ -46,7 +48,11 @@ namespace lst {
     }
 
     double covariance[5][5];
-    blfToCurvilinearCovariance(row.kappa, row.cotTheta, bField, row.covCircle, row.covLine, covariance);
+    if (covCircleLine != nullptr)
+      blfToCurvilinearCovarianceWithCircleLine(
+          row.kappa, row.cotTheta, bField, row.covCircle, row.covLine, covCircleLine, covariance);
+    else
+      blfToCurvilinearCovariance(row.kappa, row.cotTheta, bField, row.covCircle, row.covLine, covariance);
     for (int i = 0; i < 5; ++i)
       if (!(std::isfinite(covariance[i][i]) && covariance[i][i] > 0.))
         return {BLFSeedStatus::kCurvilinearErrorNotPositive, 0., {}};
@@ -80,7 +86,8 @@ namespace lst {
                            std::span<TrackingRecHit const* const> hits,
                            MagneticField const& magneticField,
                            Propagator const& propagator,
-                           bool attachIfStepFails) {
+                           bool attachIfStepFails,
+                           float const* covCircleLine) {
     if (hits.empty())
       throw edm::Exception(edm::errors::LogicError) << "blfSeedFromState: a seed needs at least one hit";
     for (TrackingRecHit const* hit : hits)
@@ -90,8 +97,8 @@ namespace lst {
     if (lastHit->det() == nullptr)
       throw edm::Exception(edm::errors::LogicError) << "blfSeedFromState: the last hit has no detector";
 
-    BLFStateOnPlane onPlane =
-        blfStateOnPlane(row, nFit, bField, lastHit->det()->surface(), magneticField, propagator, attachIfStepFails);
+    BLFStateOnPlane onPlane = blfStateOnPlane(
+        row, nFit, bField, lastHit->det()->surface(), magneticField, propagator, attachIfStepFails, covCircleLine);
     BLFSeed result{onPlane.status, onPlane.pathLength, std::nullopt};
     if (!onPlane.state.isValid())
       return result;

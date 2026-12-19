@@ -37,6 +37,10 @@
 #include "RecoLocalTracker/Records/interface/TkPhase2OTCPERecord.h"
 #include "RecoTracker/LST/interface/BLFSeedFromState.h"
 #include "RecoTracker/LST/interface/alpaka/LSTSeedFitModulesCollection.h"
+#include "RecoTracker/PixelTrackFitting/interface/alpaka/BLBFieldMapDevice.h"
+#include "RecoTracker/PixelTrackFitting/interface/alpaka/BLMaterialMapDevice.h"
+#include "RecoTracker/Record/interface/BLBFieldMapRecord.h"
+#include "RecoTracker/Record/interface/BLMaterialMapRecord.h"
 #include "RecoTracker/LSTCore/interface/LSTOTHits.h"
 #include "RecoTracker/LSTCore/interface/LSTPixelSeedRefs.h"
 #include "RecoTracker/LSTCore/interface/LSTPixelTrackHits.h"
@@ -61,6 +65,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ptCut_(iConfig.getParameter<double>("ptCut")),
           maxITHitsToDropOTHitsPurePLS_(iConfig.getParameter<int>("maxITHitsToDropOTHitsPurePLS")),
           produceSeeds_(iConfig.getParameter<bool>("produceSeeds")),
+          useFitCorrections_(iConfig.getParameter<bool>("useFitCorrections")),
+          fitAllSizesInOneLaunch_(iConfig.getParameter<bool>("fitAllSizesInOneLaunch")),
           pixelTracksSoAToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracksSoA"))),
           pixelTracksToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
           pixelTrackIndexToken_(consumes(iConfig.getParameter<edm::InputTag>("pixelTracks"))),
@@ -73,6 +79,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           otModulesToken_(esConsumes(iConfig.getParameter<edm::ESInputTag>("otModuleParams"))),
           pixelModulesToken_(esConsumes()),
           magneticFieldToken_(esConsumes()),
+          materialMapToken_(useFitCorrections_ ? MaterialMapToken{esConsumes()} : MaterialMapToken{}),
+          bFieldMapToken_(useFitCorrections_ ? BFieldMapToken{esConsumes()} : BFieldMapToken{}),
           propagatorToken_(produceSeeds_ ? edm::ESGetToken<Propagator, TrackingComponentsRecord>{esConsumes(
                                                iConfig.getParameter<edm::ESInputTag>("propagator"))}
                                          : edm::ESGetToken<Propagator, TrackingComponentsRecord>{}),
@@ -123,6 +131,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               "surface of its last hit with the propagator, or attached to it without propagation if the step fails");
       desc.add<edm::ESInputTag>("propagator", edm::ESInputTag("", "AnyDirectionAnalyticalPropagator"))
           ->setComment("the any-direction analytical propagator of the seeds; used only with produceSeeds");
+      desc.add<bool>("useFitCorrections", false)
+          ->setComment(
+              "fit the pixel tracks with the corrections of the BrokenLine fit of the pixel-track CA (material map, "
+              "(Bz, Br) field map, energy loss), which needs the two map ES products; the state at the last hit is "
+              "then the one after the energy loss, in the local field, and carries the circle-line covariance");
+      desc.add<bool>("fitAllSizesInOneLaunch", false)
+          ->setComment(
+              "fit the pixel tracks of all fit sizes, and the inner-tracker-only fits, in one kernel launch instead of "
+              "one launch per size: each per-size launch fills only a small part of a GPU and the launches run one "
+              "after the other, so their latencies add; the states are the same");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -192,8 +210,25 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                     itStates_->data(),
                                     lists.data(),
                                     counters_->data());
-      lstInputDevice::fitAllTracks(
-          queue, nTracks_, inputs.data(), bField_, lists.data(), counters_->data(), states_->data(), itStates_->data());
+      // The maps are device copies, const ES products; bFieldOrigin is the field of the fit, to which the field map is
+      // normalized, as the pixel-track fit passes it.
+      ::lst::FitCorrectionMaps maps;
+      if (useFitCorrections_) {
+        maps.rhoMap = iSetup.getData(materialMapToken_).data();
+        maps.bMap = iSetup.getData(bFieldMapToken_).data();
+        maps.bFieldOrigin = static_cast<double>(bField_);
+      }
+      lstInputDevice::fitAllTracks(queue,
+                                   nTracks_,
+                                   inputs.data(),
+                                   bField_,
+                                   lists.data(),
+                                   counters_->data(),
+                                   states_->data(),
+                                   itStates_->data(),
+                                   useFitCorrections_,
+                                   maps,
+                                   fitAllSizesInOneLaunch_);
       lstInputDevice::makePixelSegments(
           queue, pixelTracksSoA, nTracks_, settings, states_->data(), candidates_->data(), counters_->data());
 
@@ -245,7 +280,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                      candidates_->data(),
                                      nTracks_,
                                      seedIndex_->data(),
-                                     counters_->data());
+                                     counters_->data(),
+                                     useFitCorrections_);
       iEvent.emplace(seedStatesPutToken_, std::move(seedStates));
 
       // OT rechit pointers in the order of the OT hits of the LST input
@@ -300,8 +336,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           const uint32_t seed = seeds.size();
           const std::span<TrackingRecHit const* const> hits(seedHits.data() + seedHitOffsets[seed],
                                                             seedHitOffsets[seed + 1] - seedHitOffsets[seed]);
-          auto result = ::lst::blfSeedFromState(
-              state.row, state.nFit, bField_, hits, magneticField, propagator, /*attachIfStepFails=*/true);
+          auto result = ::lst::blfSeedFromState(state.row,
+                                                state.nFit,
+                                                bField_,
+                                                hits,
+                                                magneticField,
+                                                propagator,
+                                                /*attachIfStepFails=*/true,
+                                                useFitCorrections_ ? state.covCircleLine : nullptr);
           if (result.status != ::lst::BLFSeedStatus::kOk &&
               result.status != ::lst::BLFSeedStatus::kAttachedAfterFailedStep)
             throw edm::Exception(edm::errors::LogicError) << "LSTInputDeviceProducer: no seed for fitted pixel track "
@@ -336,10 +378,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
   private:
     using FittedState = ::lstInputDevice::FittedState;
     using PixelSegmentCandidate = ::lstInputDevice::PixelSegmentCandidate;
+    using MaterialMapToken = device::ESGetToken<BLMaterialMapDevice, BLMaterialMapRecord>;
+    using BFieldMapToken = device::ESGetToken<BLBFieldMapDevice, BLBFieldMapRecord>;
 
     const float ptCut_;
     const int maxITHitsToDropOTHitsPurePLS_;
     const bool produceSeeds_;
+    const bool useFitCorrections_;
+    const bool fitAllSizesInOneLaunch_;
     const device::EDGetToken<reco::TracksSoACollection> pixelTracksSoAToken_;
     const edm::EDGetTokenT<::reco::TrackCollection> pixelTracksToken_;
     const edm::EDGetTokenT<std::vector<uint32_t>> pixelTrackIndexToken_;
@@ -352,6 +398,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const device::ESGetToken<Phase2OTModuleParamsCollection, TkPhase2OTCPERecord> otModulesToken_;
     const device::ESGetToken<lst::LSTSeedFitModulesCollection, TrackerDigiGeometryRecord> pixelModulesToken_;
     const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> magneticFieldToken_;
+    const MaterialMapToken materialMapToken_;
+    const BFieldMapToken bFieldMapToken_;
     const edm::ESGetToken<Propagator, TrackingComponentsRecord> propagatorToken_;
     const device::EDPutToken<lst::LSTInputDeviceCollection> lstInputPutToken_;
     const device::EDPutToken<lst::PixelSeedStatesDeviceCollection> seedStatesPutToken_;
@@ -360,7 +408,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const edm::EDPutTokenT<TrajectorySeedCollection> seedsPutToken_;
     const edm::EDPutTokenT<lst::LSTPixelSeedRefs> lstPixelSeedRefsPutToken_;
 
-    // per-event buffers and values from acquire to produce
+    // per-event buffers and values from acquire to produce, as a SynchronizingEDProducer passes them: a stream module
+    // handles one event at a time, so produce reads what the acquire of the same event set
     uint32_t nTracks_ = 0;
     float bField_ = 0.f;
     std::optional<cms::alpakatools::host_buffer<int32_t[]>> edmIndex_;

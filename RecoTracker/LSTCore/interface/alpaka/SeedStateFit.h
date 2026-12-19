@@ -29,6 +29,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     for (int i = 0; i < 3; ++i)
       row.covLine[i] = kNaN;
     row.charge = 0;
+    for (int i = 0; i < 6; ++i)
+      state.covCircleLine[i] = 0.f;
     state.stateHit = stateHit;
     state.status = static_cast<uint8_t>(::lst::SeedStateStatus::kNotFitted);
     state.nFit = 0;
@@ -63,19 +65,26 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
   }
 
   // The Broken Line Fit of N hits, inside out, in the global frame, double precision with float hit errors,
-  // the state at the last hit: fastFit, prepareBrokenLineData, lineFitOuter, circleFitOuter, in this order, with the
-  // fit corrections (material and field maps, energy loss) off. circleFitOuter modifies the prepared data that
-  // lineFitOuter reads, so the line fit runs first; neither circleFit nor lineFit is run.
+  // the state at the last hit.
+  // Without the fit corrections (kCorrections false, the default): fastFit, prepareBrokenLineData, lineFitOuter,
+  // circleFitOuter, in this order, with the fit corrections (material and field maps, energy loss) off.
+  // circleFitOuter modifies the prepared data that lineFitOuter reads, so the line fit runs first; neither circleFit
+  // nor lineFit is run; covCircleLine is zero.
+  // With the fit corrections (kCorrections true): fastFit, then brokenline::fitOuterWithCorrections with the maps of
+  // `maps`: the state at the last hit under the corrected model, with the joint covariance of the circle and the line
+  // (covCircleLine) and the stored curvature kappa = bField q/pT at the last hit. A fit that fails, or whose covariance
+  // is not positive definite in float, gives an unfit state with status kFitFailed.
   // scratch, lane: the scratch of the fit, brokenline::kFitScratchDoubles<N> doubles of the lane `lane` in a buffer of
   // element stride S (element e of the lane at scratch[e * S + lane]; S = 1 is contiguous); its content on entry is not
-  // used.
-  template <int N, uint32_t S, typename TAcc>
+  // used. Both settings use the same scratch.
+  template <int N, uint32_t S, bool kCorrections = false, typename TAcc>
   ALPAKA_FN_ACC ALPAKA_FN_INLINE void fitState(TAcc const& acc,
                                                ::lst::FitHit const* fitHits,
                                                float bField,
                                                ::lst::FittedState& state,
                                                double* scratch,
-                                               uint32_t lane) {
+                                               uint32_t lane,
+                                               ::lst::FitCorrectionMaps const& maps = {}) {
     ::riemannFit::Matrix3xNd<N> hits;
     Eigen::Matrix<float, 6, N> hitsCov;
     for (int i = 0; i < N; ++i) {
@@ -91,6 +100,50 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     brokenline::LaneScratch<N, S> laneScratch(scratch, lane);
     auto& data = laneScratch.prepared;
     auto& fitWs = laneScratch.workspace;
+    auto& row = state.row;
+    if constexpr (kCorrections) {
+      static_assert(N <= brokenline::kOuterPivotMaxNodes,
+                    "the pivot test of the fits with the corrections is counted for kOuterPivotMaxNodes hits");
+      const brokenline::FitContext ctx{true, maps.rhoMap, maps.bMap, maps.bFieldOrigin};
+      brokenline::OuterStateWithCorrections outer;
+      brokenline::fitOuterWithCorrections(acc, hits, hitsCov, fastFit, field, data, fitWs, ctx, outer);
+      // the state as it is stored
+      const Eigen::Matrix<float, 5, 1> parStored = outer.par.template cast<float>();
+      const Eigen::Matrix<float, 5, 5> covStored = outer.cov.template cast<float>();
+      if (outer.failed || !brokenline::publishable(parStored, covStored)) {
+        setUnfit(state, state.stateHit);
+        state.status = static_cast<uint8_t>(::lst::SeedStateStatus::kFitFailed);
+        return;
+      }
+      row.x = outer.point(0);
+      row.y = outer.point(1);
+      row.z = outer.par(4);
+      // reduced to [-pi, pi] in double, then rounded to float
+      row.phi = static_cast<float>(cms::alpakatools::reducePhiRange(acc, outer.par(0)));
+      row.cotTheta = outer.par(3);
+      row.kappa = outer.par(2);
+      // upper triangles: (phi, x_T, kappa) and (cot(theta), z); the circle-line block (pc, pz, xc, xz, kc, kz)
+      row.covCircle[0] = outer.cov(0, 0);
+      row.covCircle[1] = outer.cov(0, 1);
+      row.covCircle[2] = outer.cov(1, 1);
+      row.covCircle[3] = outer.cov(0, 2);
+      row.covCircle[4] = outer.cov(1, 2);
+      row.covCircle[5] = outer.cov(2, 2);
+      row.covLine[0] = outer.cov(3, 3);
+      row.covLine[1] = outer.cov(3, 4);
+      row.covLine[2] = outer.cov(4, 4);
+      state.covCircleLine[0] = outer.cov(0, 3);
+      state.covCircleLine[1] = outer.cov(0, 4);
+      state.covCircleLine[2] = outer.cov(1, 3);
+      state.covCircleLine[3] = outer.cov(1, 4);
+      state.covCircleLine[4] = outer.cov(2, 3);
+      state.covCircleLine[5] = outer.cov(2, 4);
+      row.charge = outer.qCharge;
+      state.nFit = N;
+      state.refFallback = 0;
+      state.status = static_cast<uint8_t>(checkState(row));
+      return;
+    }
     const brokenline::FitContext ctx{false, nullptr, nullptr, 0.};
     brokenline::prepareBrokenLineData(acc, hits, hitsCov, fastFit, field, data, fitWs, ctx);
     brokenline::OuterLineState line;
@@ -98,7 +151,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     brokenline::OuterCircleState circle;
     brokenline::circleFitOuter(acc, hits, hitsCov, fastFit, field, data, fitWs, circle);
 
-    auto& row = state.row;
     row.x = circle.point(0);
     row.y = circle.point(1);
     row.z = line.par(1);
@@ -117,6 +169,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     row.covLine[1] = line.cov(0, 1);
     row.covLine[2] = line.cov(1, 1);
     row.charge = circle.qCharge;
+    for (int i = 0; i < 6; ++i)
+      state.covCircleLine[i] = 0.f;
     state.nFit = N;
     state.refFallback = circle.refFallback;
     state.status = static_cast<uint8_t>(checkState(row));

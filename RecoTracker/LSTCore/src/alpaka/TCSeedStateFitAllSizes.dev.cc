@@ -1,0 +1,17 @@
+// Compiled only in CMSSW, as the fit (TCSeedStateFit.h).
+#ifndef LST_STANDALONE
+
+#include "TCSeedStateFitKernel.h"
+
+namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState {
+
+  // the fits of every size in one kernel, without the fit corrections, in a compilation unit of their own
+  template void fitCandidatesOfAllSizes<false>(Queue& queue,
+                                               ::lst::HitsBaseConst hits,
+                                               uint32_t nTCs,
+                                               Scratch const& scratch,
+                                               ::lst::FitCorrectionMaps const& maps);
+
+}  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lst::tcSeedState
+
+#endif  // LST_STANDALONE

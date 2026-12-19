@@ -9,6 +9,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice {
                              float bField,
                              uint32_t const* lists,
                              Counters* counters,
-                             FittedState* states);
+                             FittedState* states,
+                             bool fitCorrections,
+                             ::lst::FitCorrectionMaps const& maps);
 
 }  // namespace ALPAKA_ACCELERATOR_NAMESPACE::lstInputDevice

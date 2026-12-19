@@ -51,7 +51,9 @@ namespace lst {
 
   // The stored state (row, nFit, the field value bField of the seed-state product, GeV/cm) on a plane:
   //  1. rejected if nFit = 0 or if lst::checkState fails;
-  //  2. the curvilinear error from lst::blfToCurvilinearCovariance, rejected if a diagonal element is not positive;
+  //  2. the curvilinear error from lst::blfToCurvilinearCovariance, or from
+  //     lst::blfToCurvilinearCovarianceWithCircleLine if covCircleLine is not null, rejected if a diagonal element is
+  //     not positive;
   //  3. the free state at (x, y, z) with the float momentum bField / |kappa| (cos phi, sin phi, cotTheta) and the
   //     row's charge;
   //  4. propagated onto the plane with propagator (the caller's any-direction analytical propagator); if that fails,
@@ -60,13 +62,18 @@ namespace lst {
   // gives kCurvilinearErrorNotPositive. propagator must have propagationDirection() == anyDirection, else a LogicError:
   // the state's point can lie on either side of the plane. plane must be reference counted (a GeomDet surface or a
   // Plane::build result): the returned TrajectoryStateOnSurface keeps a pointer to it.
+  // covCircleLine: the six stored covariances of the circle parameters with the line parameters of the row, to be
+  // given if the fit that wrote the row ran with the fit corrections (the product's fitCorrections is 1) and null
+  // otherwise: the error of the fits without the corrections has no cross block, and is made by the same code as
+  // before.
   BLFStateOnPlane blfStateOnPlane(BLFStateRow const& row,
                                   uint8_t nFit,
                                   float bField,
                                   Plane const& plane,
                                   MagneticField const& magneticField,
                                   Propagator const& propagator,
-                                  bool attachIfStepFails);
+                                  bool attachIfStepFails,
+                                  float const* covCircleLine = nullptr);
 
   // The seed of the stored state: blfStateOnPlane on the surface of the last hit's detector, then the persistent state
   // on that detector, clones of the hits in their order, and alongMomentum. hits: inside out, the hit the state sits
@@ -78,7 +85,8 @@ namespace lst {
                            std::span<TrackingRecHit const* const> hits,
                            MagneticField const& magneticField,
                            Propagator const& propagator,
-                           bool attachIfStepFails);
+                           bool attachIfStepFails,
+                           float const* covCircleLine = nullptr);
 
 }  // namespace lst
 

@@ -15,6 +15,7 @@
 
 namespace lst {
   struct OTHitCovarianceInputs;
+  struct FitCorrectionMaps;
 }  // namespace lst
 
 namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
@@ -28,7 +29,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
     // covariances of the OT hits computed from these OT rechits and the local variances and frames of their modules
     // (ignored in the standalone build, which does not compute the seed states). The OT rechits must be those the LST
     // input was built from: OT row r of the input is rechit r. It requires an LST input filled on the device: the fit
-    // reads the field scalar B and the hitsIT positions and covariances, which lst::prepareInput leaves unfilled.
+    // reads the field scalar B and the hitsIT positions and covariances, which lst::prepareInput sets to zero.
+    // fitCorrectionMaps: if not null, the seed states are fitted with the fit corrections (material and field maps,
+    // energy loss) and these maps; the device maps and the field to which the field map is normalized. Null: the
+    // fit without the corrections.
+    // tcSeedStateFitAllSizesInOneLaunch: the seed-state fits of all sizes in one kernel launch instead of one launch
+    // per size, with the same states; off by default.
     void run(Queue& queue,
              bool verbose,
              const float ptCut,
@@ -37,7 +43,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::lst {
              LSTInputDeviceCollection const* lstInputDC,
              bool no_pls_dupclean,
              bool tc_pls_triplets,
-             ::lst::OTHitCovarianceInputs const* tcSeedStateOTHits = nullptr);
+             ::lst::OTHitCovarianceInputs const* tcSeedStateOTHits = nullptr,
+             ::lst::FitCorrectionMaps const* fitCorrectionMaps = nullptr,
+             bool tcSeedStateFitAllSizesInOneLaunch = false);
     std::unique_ptr<TrackCandidatesBaseDeviceCollection> getTrackCandidates() {
       return std::move(trackCandidatesBaseDC_);
     }
